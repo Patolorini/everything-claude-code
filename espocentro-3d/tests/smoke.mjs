@@ -14,7 +14,10 @@
 // unlink, propagation of stretch / move, delete, save/load, no gap warning
 // between jointed walls, joint and hollow candidate markers, Collega /
 // Scollega, real drags of a joint node and of an endpoint dropped onto
-// another wall's endpoint), the electrical boards ("Quadretti"
+// another wall's endpoint; on a 390x800 phone view a click on the middle of a
+// wall or on a joint selects a wall and a joint drag still works; a legacy
+// autosave / file without joints gets its stand corners joined again with a
+// status line), the electrical boards ("Quadretti"
 // tool, board API, main-board lock, size panel, per-stand list, distance label,
 // real board drags, leak-free rebuild with boards), warnings (blocked exit,
 // narrow passage deduped per stand pair, leak-free markers), save/load (failed
@@ -1437,6 +1440,148 @@ async function checkStorageContexts(browser) {
   for (const p of problems) fail(p);
 }
 
+// ---- joints on a phone-sized view (review fix 2026-11-30) --------------------
+// At fit zoom on a 390 px wide screen a 3.9 m stand wall is about 20 px long:
+// the joint nodes must not cover it, and a tap must never be a dead input.
+async function checkPhoneJoints(browser) {
+  const problems = [];
+  const context = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
+  const errors = [];
+  const page = await context.newPage();
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('phone console: ' + m.text()); });
+  page.on('pageerror', (e) => errors.push('phone pageerror: ' + e.message));
+  await page.goto(pathToFileURL(indexPath).href);
+  await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.state.layout = EC.initialLayout();
+    EC.state.selection = null;
+    EC.rebuild();
+    EC.setMode('top');
+  });
+  if (!(await page.evaluate(() => window.EC.editor.isActive()))) await page.click('#toolbar [data-tool="walls"]');
+  const screenOf = (x, z) => page.evaluate(([px, pz]) => {
+    const EC = window.EC;
+    const v = new THREE.Vector3(px, EC.CONFIG.wallHeight, pz).project(EC.getActiveCamera());
+    const r = document.getElementById('view').getBoundingClientRect();
+    return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+  }, [x, z]);
+  const onCanvas = (p) => page.evaluate(([x, y]) => document.elementFromPoint(x, y) === document.getElementById('view'), [p.x, p.y]);
+  const ppm = await page.evaluate(() => { const t = window.EC.nav.topCamera; return document.getElementById('view').clientWidth * t.zoom / (t.right - t.left); });
+  const wallPx = 3.9 * ppm;
+  if (!(wallPx < 30)) problems.push('phone view is not phone-like: a 3.9 m wall is ' + wallPx.toFixed(1) + ' px');
+  const sel = () => page.evaluate(() => window.EC.state.selection);
+  const get = (id) => page.evaluate((wid) => Object.assign({}, window.EC.state.layout.walls.find((w) => w.id === wid)), id);
+
+  // s5 (x 33..36.9, z 6.7..12.8): click the middle of its top wall s5-w1.
+  const mid = await screenOf(34.95, 6.7);
+  if (!(await onCanvas(mid))) problems.push('phone: the middle of s5-w1 is covered by a panel at ' + JSON.stringify(mid));
+  const w0 = await get('s5-w1');
+  await page.mouse.click(mid.x, mid.y);
+  let s = await sel();
+  if (!s || s.id !== 's5-w1') problems.push('phone: a click on the middle of s5-w1 selected ' + JSON.stringify(s));
+  if (JSON.stringify(await get('s5-w1')) !== JSON.stringify(w0)) problems.push('phone: a click on the middle of s5-w1 moved it');
+
+  // Click exactly on a joint node (s6 corner 1, x 39.8, z 6.7): a wall gets selected.
+  await page.evaluate(() => window.EC.editor.select(null));
+  const node = await page.evaluate(() => window.EC.editor.jointScreenPositions().find((j) => j.id === 'j-s6-1'));
+  if (!node) problems.push('phone: no screen position for joint j-s6-1');
+  else {
+    if (!(await onCanvas(node))) problems.push('phone: joint j-s6-1 is covered by a panel');
+    const before = JSON.stringify(await page.evaluate(() => window.EC.state.layout.walls));
+    await page.mouse.click(node.x, node.y);
+    s = await sel();
+    if (!s || !['s6-w1', 's6-w4'].includes(s.id)) problems.push('phone: a click on joint j-s6-1 selected ' + JSON.stringify(s) + ' (expected s6-w1 or s6-w4)');
+    if (JSON.stringify(await page.evaluate(() => window.EC.state.layout.walls)) !== before) problems.push('phone: a click on a joint changed the layout');
+    if (!(node.hit >= 6 && node.hit < 15)) problems.push('phone: joint hit radius ' + node.hit + ' px is not capped (6..15)');
+  }
+
+  // Dragging a joint node still moves the whole joint.
+  await page.evaluate(() => window.EC.editor.select(null));
+  const j7 = await page.evaluate(() => window.EC.editor.jointScreenPositions().find((j) => j.id === 'j-s7-1'));
+  if (!j7) problems.push('phone: no screen position for joint j-s7-1');
+  else {
+    const a0 = await get('s7-w1');
+    await page.mouse.move(j7.x, j7.y);
+    await page.mouse.down();
+    await page.mouse.move(j7.x - 5, j7.y - 4, { steps: 3 });
+    await page.mouse.move(j7.x - 10, j7.y - 8, { steps: 3 });
+    await page.mouse.up();
+    const a = await get('s7-w1');
+    const b = await get('s7-w4');
+    const moved = Math.hypot(a.x1 - a0.x1, a.z1 - a0.z1);
+    if (!(moved > 1) || a.x1 !== b.x2 || a.z1 !== b.z2) problems.push('phone: dragging joint j-s7-1 did not move it: ' + JSON.stringify({ a0, a, b }));
+    console.log('phone joints: ' + ppm.toFixed(2) + ' px/m, 3.9 m wall = ' + wallPx.toFixed(1) + ' px, joint hit ' + (node && node.hit) + ' px; mid click -> ' + JSON.stringify(s) + ', drag moved the joint ' + moved.toFixed(2) + ' m');
+  }
+  problems.push(...errors);
+  await context.close();
+  for (const p of problems) fail(p);
+}
+
+// ---- legacy autosave / files without joints (review fix 2026-11-30) ---------
+async function checkLegacyJoints(browser) {
+  const problems = [];
+  const { initialLayout } = require(path.resolve(here, '..', 'js', 'config.js'));
+  const legacy = initialLayout();
+  legacy.walls = legacy.walls.map((w) => { const o = Object.assign({}, w); delete o.j1; delete o.j2; return o; });
+  const legacyText = JSON.stringify(legacy);
+  const want = "Angoli degli stand ricollegati (36 punti d'incontro)";
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+  const errors = [];
+  await context.addInitScript((t) => {
+    try { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('espocentro-padiglione-a-v1-autosave', t); sessionStorage.setItem('seeded', '1'); } } catch (e) { /* ignore */ }
+  }, legacyText);
+  const page = await context.newPage();
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('legacy console: ' + m.text()); });
+  page.on('pageerror', (e) => errors.push('legacy pageerror: ' + e.message));
+  await page.goto(pathToFileURL(indexPath).href);
+  await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+  const joints = () => page.evaluate(() => window.EC.editorCore.joints(window.EC.state.layout).length);
+  const status = () => page.evaluate(() => document.getElementById('status').textContent);
+  // Boot restore from a legacy autosave.
+  let n = await joints();
+  let st = await status();
+  if (n !== 36) problems.push('legacy autosave restored with ' + n + ' joints, expected 36');
+  if (st !== want) problems.push('legacy autosave restore: status ' + JSON.stringify(st));
+  await page.waitForTimeout(800);
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem(window.EC.files.AUTOSAVE_KEY)).walls.filter((w) => w.j1 && w.j2).length);
+  if (stored !== 36) problems.push('the autosave after the migration carries ' + stored + ' walls with joints, expected 36');
+  // A stretch of a corner now carries the linked wall along.
+  const follow = await page.evaluate(() => {
+    const EC = window.EC;
+    EC.editor.stretchWall('s1-w1', 2, 9.7, 6.2);
+    const a = EC.state.layout.walls.find((w) => w.id === 's1-w1');
+    const b = EC.state.layout.walls.find((w) => w.id === 's1-w2');
+    return a.x2 === b.x1 && a.z2 === b.z1 && b.z1 === 6.2;
+  });
+  if (!follow) problems.push('migrated corners are not joined: stretching s1-w1 left s1-w2 behind');
+  // Reload: the migrated autosave is restored as is, silently.
+  await page.reload();
+  await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+  st = await status();
+  n = await joints();
+  if (st !== '' || n !== 36) problems.push('second boot of the migrated autosave: status ' + JSON.stringify(st) + ', ' + n + ' joints');
+  // Carica da file / Carica of a legacy layout: joints back, one status line.
+  const viaText = await page.evaluate((t) => { const ok = window.EC.files.loadText(t, true); return { ok, status: document.getElementById('status').textContent }; }, legacyText);
+  n = await joints();
+  if (!viaText.ok || n !== 36 || !viaText.status.includes(want) || !/caricata/i.test(viaText.status)) problems.push('loadText of a legacy file: ' + JSON.stringify(viaText) + ', ' + n + ' joints');
+  const viaSlot = await page.evaluate((t) => {
+    localStorage.setItem(window.EC.STORAGE_KEY, t);
+    window.EC.files.reset(true);
+    const ok = window.EC.files.load(true);
+    return { ok, status: document.getElementById('status').textContent };
+  }, legacyText);
+  n = await joints();
+  if (!viaSlot.ok || n !== 36 || !viaSlot.status.includes(want)) problems.push('Carica of a legacy save: ' + JSON.stringify(viaSlot) + ', ' + n + ' joints');
+  // Loading a layout that has joints says nothing about them.
+  const plain = await page.evaluate(() => { window.EC.files.save(); window.EC.files.load(true); return document.getElementById('status').textContent; });
+  if (/ricollegati/.test(plain)) problems.push('Carica of a layout with joints mentions the migration: ' + JSON.stringify(plain));
+  console.log('legacy joints: boot "' + want + '", autosave ' + stored + ' linked walls; Carica: ' + JSON.stringify(viaSlot.status));
+  problems.push(...errors);
+  await context.close();
+  for (const p of problems) fail(p);
+}
+
 // ---- grayscale structure, coloured boards, WC doors (2026-11-30) ------------
 async function checkGrayscaleAndWcDoors(page) {
   const problems = [];
@@ -2145,6 +2290,8 @@ async function main() {
       await checkGrayscaleAndWcDoors(page);
       await finalScreenshots(page);
       await checkStorageContexts(browser);
+      await checkPhoneJoints(browser);
+      await checkLegacyJoints(browser);
     }
     console.log('scene: walls=' + report.walls + ' standWalls=' + report.standWalls + ' rods=' + report.rods +
       ' lanterns=' + report.lanterns + ' memory=' + JSON.stringify(report.memory) + ' camera=' + JSON.stringify(report.camera));

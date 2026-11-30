@@ -67,8 +67,8 @@ test('two WCs on the z=19.5 side at x about 2 and 68, each with a main board nea
   assert.ok(Math.abs(xs[0] - 2) <= 1);
   assert.ok(Math.abs(xs[1] - 68) <= 1);
   for (const wc of CONFIG.wcs) {
-    assert.ok(wc.z > CONFIG.hall.width / 2 && wc.z <= CONFIG.hall.width);
-    const near = CONFIG.mainBoards.some((b) => Math.hypot(b.x - wc.x, b.z - wc.z) <= 4);
+    // The WC door is always in the z = hall.width wall (scene.js wcDoorRect).
+    const near = CONFIG.mainBoards.some((b) => Math.hypot(b.x - wc.x, b.z - CONFIG.hall.width) <= 4);
     assert.ok(near, `no main board near WC ${wc.id}`);
   }
 });
@@ -81,10 +81,10 @@ test('bar footprint lives in CONFIG (3 x 1) and stays inside the hall', () => {
   assert.equal(CONFIG.bar.d, 1);
 });
 
-test('WCs are doors in the z=19.5 wall: centres only (id, x, z), size in CONFIG.wcDoor', () => {
+test('WCs are doors in the z=19.5 wall: id and x only (no dead z), size in CONFIG.wcDoor', () => {
   assert.deepEqual(CONFIG.wcs, [
-    { id: 'wc-1', x: 2, z: 18.5 },
-    { id: 'wc-2', x: 68, z: 18.5 }
+    { id: 'wc-1', x: 2 },
+    { id: 'wc-2', x: 68 }
   ]);
   assert.deepEqual(CONFIG.wcDoor, { w: 0.9, h: 2.1 });
   for (const wc of CONFIG.wcs) {

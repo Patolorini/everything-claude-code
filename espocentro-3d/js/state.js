@@ -32,6 +32,14 @@
  *   exact); a joint with one endpoint, with both ends of one wall or with
  *   endpoints farther apart is dropped silently (fields removed). Returns
  *   fresh objects; the input is never mutated.
+ * - migrateLegacyJoints(layout) -> {layout, joints}: one-time migration of
+ *   layouts saved before joints existed, run by files.js after every load
+ *   (boot autosave restore, Carica, Carica da file) - never by parseLayout,
+ *   so saving never re-joins walls the user unlinked. Only when no wall has
+ *   j1 / j2 at all: endpoints of walls of the SAME stand that coincide within
+ *   0.05 m are joined ('j-<stand>-<n>', ids in use skipped); a cluster that
+ *   normaliseJoints would reject (e.g. a wall would become degenerate) is
+ *   skipped as a whole. joints = joints created; 0 returns the input layout.
  * - saveLocal(layout, storage) -> {ok:true} | {ok:false, error}: validates
  *   first (an invalid layout writes nothing), then stores the normalised
  *   layout with storage.setItem(STORAGE_KEY).
@@ -202,6 +210,72 @@
     return { x: m.w['x' + m.end], z: m.w['z' + m.end] };
   }
 
+  function hasAnyJoint(walls) {
+    return walls.some(function (w) { return w.j1 !== undefined || w.j2 !== undefined; });
+  }
+
+  // One-time migration of layouts saved before joints existed. Only when NO
+  // wall has j1 / j2: for each stand, endpoints of its walls that lie within
+  // JOINT_TOL of each other (transitively) form one cluster, which gets the
+  // id 'j-<stand>-<n>' (n from 1 in wall order, skipping ids in use).
+  // normaliseJoints then makes each cluster exact or drops it as a whole
+  // (endpoints farther apart, both ends of one wall, a wall that would
+  // become degenerate). Walls of different stands are never joined.
+  // -> {layout, joints}: joints = number of joints created; with 0 the input
+  // layout itself is returned. The input is never mutated.
+  function migrateLegacyJoints(layout) {
+    var none = { layout: layout, joints: 0 };
+    if (!layout || !Array.isArray(layout.walls) || hasAnyJoint(layout.walls)) return none;
+    var walls = layout.walls.map(function (w) { return Object.assign({}, w); });
+    var ends = [];
+    walls.forEach(function (w, k) { ends.push({ k: k, end: 1 }, { k: k, end: 2 }); });
+    var parent = ends.map(function (e, i) { return i; });
+    function root(i) {
+      while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
+      return i;
+    }
+    function pt(e) {
+      return { x: walls[e.k]['x' + e.end], z: walls[e.k]['z' + e.end] };
+    }
+    for (var a = 0; a < ends.length; a++) {
+      for (var b = a + 1; b < ends.length; b++) {
+        var ea = ends[a];
+        var eb = ends[b];
+        if (ea.k === eb.k || walls[ea.k].standId !== walls[eb.k].standId) continue;
+        var p = pt(ea);
+        var q = pt(eb);
+        if (Math.hypot(p.x - q.x, p.z - q.z) <= JOINT_TOL + 1e-9) parent[root(a)] = root(b);
+      }
+    }
+    var size = Object.create(null);
+    ends.forEach(function (e, i) { var r = root(i); size[r] = (size[r] || 0) + 1; });
+    var idOf = Object.create(null);
+    var used = Object.create(null);
+    var next = Object.create(null);
+    ends.forEach(function (e, i) {
+      var r = root(i);
+      if (size[r] < 2) return;
+      if (!idOf[r]) {
+        var sid = walls[e.k].standId;
+        var n = next[sid] || 1;
+        while (used['j-' + sid + '-' + n]) n++;
+        idOf[r] = 'j-' + sid + '-' + n;
+        used[idOf[r]] = true;
+        next[sid] = n + 1;
+      }
+      walls[e.k]['j' + e.end] = idOf[r];
+    });
+    normaliseJoints(walls, deps());
+    var kept = Object.create(null);
+    walls.forEach(function (w) {
+      if (w.j1 !== undefined) kept[w.j1] = true;
+      if (w.j2 !== undefined) kept[w.j2] = true;
+    });
+    var count = Object.keys(kept).length;
+    if (!count) return none;
+    return { layout: Object.assign({}, layout, { walls: walls }), joints: count };
+  }
+
   function fail(error) {
     return { ok: false, error: error };
   }
@@ -302,6 +376,7 @@
     STORAGE_KEY: STORAGE_KEY,
     serialize: serialize,
     parseLayout: parseLayout,
+    migrateLegacyJoints: migrateLegacyJoints,
     saveLocal: saveLocal,
     loadLocal: loadLocal
   };

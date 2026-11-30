@@ -59,10 +59,21 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
   collegata diventerebbe troppo corta, la modifica non viene fatta
 - eliminando una parete, i suoi punti d'incontro restano alle altre pareti
   (un punto rimasto con una sola parete sparisce)
-- due pareti collegate non danno l'avviso "Passaggio < 1,2 m" tra loro
+- per ruotare una sola parete senza deformare lo stand, prima "Scollega":
+  altrimenti le pareti collegate si allungano per seguirla (e lo stand si
+  storce invece di girare)
+- due pareti collegate non danno mai l'avviso "Passaggio < 1,2 m" tra loro,
+  anche se appartengono a stand diversi
+- su schermi piccoli (o con lo zoom lontano) i quadrati dei punti d'incontro
+  si rimpiccioliscono, così il centro di una parete resta libero; un clic
+  (senza trascinare) su un punto d'incontro seleziona la parete
 - i collegamenti si salvano con la pianta (Salva, Scarica file, salvataggio
-  automatico). Le piante salvate prima di questa versione si caricano senza
-  punti d'incontro: usare "Collega" o "Ripristina pianta"
+  automatico). Una pianta salvata prima di questa versione (senza nessun
+  punto d'incontro) viene ricollegata una sola volta al caricamento (anche
+  il salvataggio automatico alla riapertura): gli angoli di ogni stand le cui
+  estremità coincidono (entro 0,05 m) vengono collegati, mai pareti di stand
+  diversi, e il messaggio "Angoli degli stand ricollegati (N punti
+  d'incontro)" lo conferma
 
 **Quadretti** (nella vista dall'alto)
 - "Aggiungi quadretto" lo aggiunge allo stand selezionato (senza stand
@@ -124,7 +135,8 @@ cono sopra le pareti, visibili sia dall'alto sia camminando) indicano:
 - **Uscita bloccata** (con il nome dell'uscita, per esempio "uscita sinistra
   in alto"): una parete attraversa un'uscita o le sta davanti a meno di 1,2 m;
 - **Passaggio < 1,2 m**: due stand diversi sono più vicini della soglia
-  (una riga per coppia di stand, con la distanza minima misurata).
+  (una riga per coppia di stand, con la distanza minima misurata); due pareti
+  collegate in un punto d'incontro non lo danno mai tra loro.
 
 In grigio, senza segnale e senza contarli, compaiono anche i quadretti non
 alimentati ("Quadretto non alimentato: ...", vedi "Rete elettrica").
@@ -161,7 +173,7 @@ Z lungo il lato corto da 0 a 19,5; il lato lungo sinistro è z = 0):
 | Padiglione | `hall` | 70 x 19,5 x 6,5 m |
 | Altezza pareti stand | `wallHeight` | 2,5 m |
 | Uscite | `exits` (`x`, `z` = centro, `width`) | x 4 e 66 su z = 0, x 57 su z = 19,5; larghe 3 m |
-| WC | `wcs` (`x`, `z`) e `wcDoor` (`w`, `h`) | porte chiuse nel muro z = 19,5 a x 2 e 68; 0,9 x 2,1 m |
+| WC | `wcs` (`x`) e `wcDoor` (`w`, `h`) | porte chiuse nel muro z = 19,5 a x 2 e 68; 0,9 x 2,1 m |
 | Bar | `bar` | x 60, z 18,5; 3 x 1 m |
 | Quadri principali | `mainBoards` | x 4 e 66, z 19,2 |
 | Dimensione quadretti | `boardSize` | 0,6 x 0,3 x 1,2 m |

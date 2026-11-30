@@ -44,8 +44,15 @@
  *       with one endpoint dissolve); null when unknown or not linked.
  *   jointMembers(layout, jointId) -> [{wallId, end}] in wall order.
  *   joints(layout) -> [{id, x, z, members}] for joints with 2+ endpoints.
- *   linkCandidates(layout, tol = 0.3) -> [{x, z}]: endpoints closer than tol
- *       to an endpoint of another wall they share no joint with (deduped).
+ *   linkCandidates(layout, tol = 0.3) -> [{x, z}]: endpoints at most tol
+ *       (+1e-9, the same test as link / autoLink) from an endpoint of another
+ *       wall they share no joint with (deduped).
+ *   jointSizePx(wallPx) -> {hit, r, cand}: grab radius and drawn scale (px)
+ *       of a joint node / hollow candidate: hit = clamp(0.25 * wallPx, 6,
+ *       15) (r and cand scale with it from 13 and 18), wallPx being the
+ *       on-screen length of the shortest wall at that point.
+ *   shortestWallAt(layout, x, z) -> length (m) of the shortest wall with an
+ *       endpoint at (x, z), Infinity when none.
  *
  * Browser part, EC.initEditor(canvas, toolbar) -> EC.editor (once only):
  *   EC.editor.moveWall(id, dx, dz), stretchWall(id, 1|2, x, z),
@@ -58,7 +65,7 @@
  *   Also: select(id|null), isActive(), setActive(bool), pickAt(clientX,
  *   clientY) -> {wallId, via:'raycast'|'near'}|null, handleScreenPositions()
  *   -> {e1, e2, rotate} in client px | null, jointScreenPositions() ->
- *   [{id, x, y, members}] and candidateScreenPositions() -> [{x, y}] (client
+ *   [{id, x, y, members, hit}] and candidateScreenPositions() -> [{x, y}] (client
  *   px; [] while the tool is off or not in top view), lastAddedId.
  *   EC.state.selection is {type:'wall', id} or null.
  *   UI: toolbar button [data-tool="walls"] "Pareti", shown only in top view,
@@ -80,8 +87,12 @@
  *   handles) and hollow squares around link candidates are always shown
  *   while the tool is on in top view, in their own group 'jointOverlay'
  *   (markers recreated when EC.state.layout is replaced; geometries and
- *   materials shared). A press on a joint node (when no handle of the
- *   selected wall is under the pointer) drags the whole joint. Dropping a
+ *   materials shared). Their size is capped by the on-screen length of the
+ *   shortest wall at that point (jointSizePx), so on a phone at fit zoom the
+ *   middle of a wall stays free. A press inside a joint node's hit radius
+ *   (when no handle of the selected wall is under the pointer) drags the
+ *   whole joint; a press there that ends without moving selects the wall
+ *   under the pointer (pickAt), else the joint's first wall. Dropping a
  *   dragged endpoint or joint within 0.3 m of an endpoint of another wall
  *   it is not joined to snaps it exactly onto that endpoint and links them
  *   (the status line says so). Drag steps compare every wall, so a step
@@ -100,6 +111,10 @@
   var ADD_LEN = 3; // m, "Aggiungi parete"
   var KEY_ROT = 15; // degrees, R key / rotate button / rotate handle step
   var LINK_TOL = 0.3; // m: endpoints this close can be joined ("Collega", drop)
+  var JOINT_R_PX = 13; // joint node drawn scale (endpoint handles use HANDLE_R_PX = 9)
+  var JOINT_HIT_PX = 15; // grab radius around a joint node, at most...
+  var JOINT_MIN_PX = 6; // ...and at least (see jointSizePx)
+  var CAND_R_PX = 18; // hollow candidate square: drawn around a joint node too
 
   function deps() {
     if (typeof module !== 'undefined') {
@@ -408,10 +423,35 @@
         var p = ends[a];
         var q = ends[b];
         if (p.k === q.k || (isJid(p.j) && p.j === q.j)) continue;
-        if (Math.hypot(p.x - q.x, p.z - q.z) < t) { addPt(p); addPt(q); }
+        if (Math.hypot(p.x - q.x, p.z - q.z) <= t + 1e-9) { addPt(p); addPt(q); } // same test as link / autoLink
       }
     }
     return out;
+  }
+
+  // On-screen size of a joint node: hit = grab radius, r / cand = drawn
+  // scale of the joint node / hollow candidate square (px). Fixed sizes on
+  // long walls; on short ones (a phone at fit zoom: a 3.9 m wall is about
+  // 20 px) capped to a quarter of the shortest adjacent wall, never under
+  // JOINT_MIN_PX, so the middle of a wall stays free to pick.
+  function jointSizePx(wallPx) {
+    var hit = JOINT_HIT_PX;
+    if (!(wallPx > 0)) hit = JOINT_MIN_PX;
+    else hit = Math.max(JOINT_MIN_PX, Math.min(JOINT_HIT_PX, 0.25 * wallPx));
+    var k = hit / JOINT_HIT_PX;
+    return { hit: hit, r: JOINT_R_PX * k, cand: CAND_R_PX * k };
+  }
+
+  // Length (m) of the shortest wall with an endpoint at (x, z) (within
+  // 1e-6 m), or Infinity when none.
+  function shortestWallAt(layout, x, z) {
+    var best = Infinity;
+    if (!layout || !Array.isArray(layout.walls)) return best;
+    layout.walls.forEach(function (w) {
+      var at = (Math.abs(w.x1 - x) < 1e-6 && Math.abs(w.z1 - z) < 1e-6) || (Math.abs(w.x2 - x) < 1e-6 && Math.abs(w.z2 - z) < 1e-6);
+      if (at) best = Math.min(best, Math.hypot(w.x2 - w.x1, w.z2 - w.z1));
+    });
+    return best;
   }
 
   function maxSuffix(ids, re) {
@@ -446,7 +486,8 @@
   var core = {
     move: move, stretch: stretch, rotate: rotate, remove: remove, add: add,
     link: link, autoLink: autoLink, unlink: unlink, jointMembers: jointMembers,
-    joints: joints, linkCandidates: linkCandidates, LINK_TOL: LINK_TOL
+    joints: joints, linkCandidates: linkCandidates, LINK_TOL: LINK_TOL,
+    jointSizePx: jointSizePx, shortestWallAt: shortestWallAt
   };
   // Overlay colours (hex): neutral greys, so only the boards carry colour.
   var OVERLAY_COLORS = {
@@ -477,9 +518,6 @@
   var PICK_TOL_PX = 8; // nearest-wall fallback tolerance
   var ROT_OFFSET_PX = 34; // rotate handle distance from the wall centre
   var DRAG_START_PX = 3; // movement before a press becomes a drag
-  var JOINT_R_PX = 13; // joint node size (endpoint handles use HANDLE_R_PX)
-  var JOINT_HIT_PX = 15; // grab radius around a joint node
-  var CAND_R_PX = 18; // hollow candidate square: drawn around a joint node too
 
   function initEditor(canvas, toolbar) {
     var EC = window.EC;
@@ -489,7 +527,7 @@
     var C = EC.CONFIG;
 
     var active = false;
-    var drag = null; // {pointerId, kind:'move'|'e1'|'e2'|'rotate', id, startLayout, start:{x,z}, sx, sy, moved, angle0, joint}
+    var drag = null; // {pointerId, kind:'move'|'e1'|'e2'|'rotate', id, startLayout, start:{x,z}, sx, sy, moved, angle0, joint (id of a grabbed joint node | null)}
 
     // ---- UI -------------------------------------------------------------
     var btnTool = toolbar && toolbar.querySelector('[data-tool="walls"]');
@@ -594,7 +632,7 @@
         inner.renderOrder = 9;
         g.add(outer, inner);
         g.position.set(j.x, 0, j.z);
-        g.userData = { kind: 'jointOverlay', marker: 'joint', jointId: j.id, members: j.members };
+        g.userData = { kind: 'jointOverlay', marker: 'joint', jointId: j.id, members: j.members, wallLen: core.shortestWallAt(layout, j.x, j.z) };
         jointGroup.add(g);
       });
       core.linkCandidates(layout).forEach(function (p) {
@@ -608,7 +646,7 @@
           g.add(bar);
         });
         g.position.set(p.x, 0, p.z);
-        g.userData = { kind: 'jointOverlay', marker: 'candidate' };
+        g.userData = { kind: 'jointOverlay', marker: 'candidate', wallLen: core.shortestWallAt(layout, p.x, p.z) };
         jointGroup.add(g);
       });
       jointGroup.traverse(function (o) { o.userData.kind = o.userData.kind || 'jointOverlay'; });
@@ -617,10 +655,9 @@
     function layoutJointMarkers(ppm) {
       if (jointLayout !== EC.state.layout) refreshJointMarkers(EC.state.layout);
       var y = C.wallHeight + 0.9; // under the selection handles (y + 1)
-      var r = JOINT_R_PX / ppm;
-      var rc = CAND_R_PX / ppm;
       jointGroup.children.forEach(function (g) {
-        var k = g.userData.marker === 'joint' ? r : rc;
+        var sz = core.jointSizePx(g.userData.wallLen * ppm); // capped on short walls
+        var k = (g.userData.marker === 'joint' ? sz.r : sz.cand) / ppm;
         g.position.y = y;
         g.scale.set(k, 0.01, k);
       });
@@ -739,12 +776,15 @@
       },
       // Client px of every joint node [{id, x, y, members}] and of every hollow
       // candidate marker [{x, y}]; [] while the tool is off or not in top view.
+      // hit: grab radius in px (capped by the shortest wall of the joint).
       jointScreenPositions: function () {
         var cam = EC.getActiveCamera();
-        if (!active || !inTop() || !pxPerM(cam)) return [];
-        return core.joints(EC.state.layout).map(function (j) {
+        var ppm = pxPerM(cam);
+        if (!active || !inTop() || !ppm) return [];
+        var layout = EC.state.layout;
+        return core.joints(layout).map(function (j) {
           var p = toClient(j, cam);
-          return { id: j.id, x: p.x, y: p.y, members: j.members };
+          return { id: j.id, x: p.x, y: p.y, members: j.members, hit: core.jointSizePx(core.shortestWallAt(layout, j.x, j.z) * ppm).hit };
         });
       },
       candidateScreenPositions: function () {
@@ -800,13 +840,14 @@
       });
       return best && best.kind;
     }
-    // Nearest joint node within JOINT_HIT_PX: {id, wallId, end} of its first
-    // endpoint (dragging that endpoint moves the whole joint), or null.
+    // Nearest joint node whose (capped) hit radius holds the point: {id,
+    // wallId, end} of its first endpoint (dragging that endpoint moves the
+    // whole joint), or null.
     function jointAt(clientX, clientY) {
       var best = null;
       editor.jointScreenPositions().forEach(function (j) {
         var d = Math.hypot(j.x - clientX, j.y - clientY);
-        if (d <= JOINT_HIT_PX && (!best || d < best.d)) best = { d: d, id: j.id };
+        if (d <= j.hit && (!best || d < best.d)) best = { d: d, id: j.id };
       });
       if (!best) return null;
       var m = core.jointMembers(EC.state.layout, best.id)[0];
@@ -949,6 +990,12 @@
       var d = drag;
       cancelDrag();
       if (e.type === 'pointerup' && d.moved && (d.kind === 'e1' || d.kind === 'e2')) dropLink(d.id, d.kind === 'e1' ? 1 : 2);
+      // A tap on a joint node (no drag) is never a dead input: select the
+      // wall under the pointer, else the joint's first wall.
+      if (e.type === 'pointerup' && !d.moved && d.joint) {
+        var pick = pickAt(e.clientX, e.clientY);
+        select(pick ? pick.wallId : d.id);
+      }
       canvas.style.cursor = 'grab';
       e.stopPropagation();
     }

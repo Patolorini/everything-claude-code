@@ -10,10 +10,10 @@
  *   warnings, by position in the plan (x = 4 is the plan-top one).
  * - bar.x / bar.z is a centre point; w (along X) and d (along Z) are its
  *   footprint, read by scene.js (block) and walk.js (collision).
- * - wc.x / wc.z is the WC position (the main boards stand next to it). Each
- *   WC is drawn as a closed door of CONFIG.wcDoor (w wide along X, h high)
- *   centred on wc.x in the z = 19.5 wall (scene.js wcDoorRect). It is not an
- *   exit, keeps the wall solid and is not an obstacle.
+ * - wc = {id, x}: each WC is a closed door of CONFIG.wcDoor (w wide along X,
+ *   h high) centred on wc.x in the z = hall.width (19.5) wall (scene.js
+ *   wcDoorRect), so it has no z of its own; the main boards stand next to
+ *   it. It is not an exit, keeps the wall solid and is not an obstacle.
  * - Wall = {id, standId, x1, z1, x2, z2, j1?, j2?}: a segment of height
  *   CONFIG.wallHeight. j1 / j2 (optional, non-empty strings) are the joint
  *   ids ("punto d'incontro") of endpoint 1 / 2: all wall endpoints that share
@@ -52,8 +52,8 @@
       { id: 'exit-bar', label: 'uscita destra vicino al bar', x: 57, z: 19.5, width: 3, side: 'right' }
     ],
     wcs: [
-      { id: 'wc-1', x: 2, z: 18.5 },
-      { id: 'wc-2', x: 68, z: 18.5 }
+      { id: 'wc-1', x: 2 }, // door in the z = hall.width wall
+      { id: 'wc-2', x: 68 }
     ],
     wcDoor: { w: 0.9, h: 2.1 }, // closed WC door in the z = 19.5 wall
     bar: { x: 60, z: 18.5, w: 3, d: 1 }, // beside (not in front of) exit-bar at x = 57

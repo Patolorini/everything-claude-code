@@ -15,6 +15,8 @@
  *   debounce(fn, ms) -> f() schedules fn after ms of quiet; f.flush() runs a
  *     pending call now. fn errors are swallowed (silent paths never throw).
  *   loadErrorText(error) -> 'Caricamento non riuscito: ' + error.
+ *   jointsRestoredText(n) -> "Angoli degli stand ricollegati (n punti
+ *     d'incontro)": the status line of the legacy joint migration.
  *
  * Browser part, EC.initFiles() (once only; before the first EC.rebuild):
  *   Restores the autosave into EC.state.layout when it parses (else keeps the
@@ -40,9 +42,14 @@
  *     reset(skipConfirm)  EC.initialLayout() after window.confirm (skipped
  *                     with skipConfirm === true) -> true | false.
  *     AUTOSAVE_KEY.
+ *   Every load path (boot restore, load, loadText) runs
+ *   EC.migrateLegacyJoints on the parsed layout: a layout saved before joints
+ *   existed gets its stand corners joined again, and that load adds
+ *   jointsRestoredText(n) to its #status line (on boot, shown after the first
+ *   EC.onLayoutChanged clear; the autosave that follows stores the joints).
  *   Every action writes one message to #status (textContent only; class
  *   'error' on failures). The silent paths (boot restore, autosave) never
- *   write a message and never throw.
+ *   write a message, except the migration line above, and never throw.
  *
  * Classic script with a UMD tail; load after state.js and warnings.js.
  */
@@ -100,6 +107,11 @@
     return 'Caricamento non riuscito: ' + error;
   }
 
+  // Status line of the legacy joint migration (state.js migrateLegacyJoints).
+  function jointsRestoredText(n) {
+    return 'Angoli degli stand ricollegati (' + n + (n === 1 ? " punto d'incontro)" : " punti d'incontro)");
+  }
+
   var API = {
     AUTOSAVE_KEY: AUTOSAVE_KEY,
     FILE_NAME: FILE_NAME,
@@ -107,7 +119,8 @@
     safeStorage: safeStorage,
     hasSaved: hasSaved,
     debounce: debounce,
-    loadErrorText: loadErrorText
+    loadErrorText: loadErrorText,
+    jointsRestoredText: jointsRestoredText
   };
 
   if (typeof module !== 'undefined') {
@@ -139,8 +152,18 @@
     }
 
     // ---- silent: boot restore + autosave --------------------------------
+    // Legacy layouts (no joints at all) get their stand corners joined again.
+    function migrated(layout) {
+      var m = typeof EC.migrateLegacyJoints === 'function' ? EC.migrateLegacyJoints(layout) : { layout: layout, joints: 0 };
+      return { layout: m.layout, note: m.joints ? jointsRestoredText(m.joints) : '' };
+    }
+    var bootNote = '';
     var restored = EC.loadLocal(autoStorage());
-    if (restored.ok) EC.state.layout = restored.layout;
+    if (restored.ok) {
+      var boot = migrated(restored.layout);
+      EC.state.layout = boot.layout;
+      bootNote = boot.note;
+    }
 
     var autosave = debounce(function () {
       EC.saveLocal(EC.state.layout, autoStorage()); // returns {ok:false} on failure; never throws
@@ -149,7 +172,8 @@
     // the debounced call, which could wipe a message shown just after), then
     // autosave. load / reset show their own message right after this.
     EC.onLayoutChanged = function () {
-      say('');
+      say(bootNote); // '' except right after a boot migration (shown once)
+      bootNote = '';
       autosave();
     };
     window.addEventListener('pagehide', function () { autosave.flush(); });
@@ -233,8 +257,9 @@
           say(LOAD_CANCELLED);
           return false;
         }
-        apply(res.layout);
-        say('Pianta salvata caricata.');
+        var m = migrated(res.layout);
+        apply(m.layout);
+        say('Pianta salvata caricata.' + (m.note ? ' ' + m.note + '.' : ''));
         return true;
       },
       loadFromFile: function () {
@@ -253,8 +278,9 @@
           say(LOAD_CANCELLED);
           return false;
         }
-        apply(res.layout);
-        say('Pianta caricata dal file.');
+        var mf = migrated(res.layout);
+        apply(mf.layout);
+        say('Pianta caricata dal file.' + (mf.note ? ' ' + mf.note + '.' : ''));
         return true;
       },
       reset: function (skipConfirm) {
