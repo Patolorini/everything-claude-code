@@ -1,0 +1,103 @@
+# Espocentro - Padiglione A in 3D
+
+Modello 3D percorribile del Padiglione A (70 x 19,5 m, altezza 6,5 m) con gli
+stand, le pareti modificabili e i quadretti elettrici.
+
+## Come aprirlo
+
+Doppio clic su `index.html`. Non serve un server né una connessione:
+Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
+(Chrome, Edge, Firefox, Safari).
+
+## Comandi
+
+**Cammina** (solo computer con mouse e tastiera)
+- clic sulla vista per iniziare a camminare; Esc per uscire
+- W A S D o frecce per muoversi, mouse per guardarsi intorno, Maiusc per correre
+- si parte dall'uscita in basso a sinistra della pianta, ad altezza occhi (1,7 m)
+
+**Dall'alto**
+- trascina per spostare la vista, rotella (o due dita) per lo zoom
+- un secondo clic su "Dall'alto" riporta la vista intera
+
+**Pareti** (nella vista dall'alto)
+- clic su una parete per selezionarla, trascinala per spostarla
+- le maniglie gialle alle estremità la allungano, quella blu la ruota
+- R ruota di 15 gradi, Canc la elimina, "Aggiungi parete" ne crea una da 3 m
+- "Snap" aggancia le misure a 0,1 m (e le rotazioni a 15 gradi)
+
+**Quadretti** (nella vista dall'alto)
+- "Aggiungi quadretto" lo aggiunge allo stand selezionato
+- trascina per spostarlo, R lo ruota di 90 gradi, Canc lo elimina
+- L / P / H cambiano larghezza, profondità e altezza (in metri)
+- l'etichetta indica la distanza dalla parete più vicina e dal bordo del padiglione
+- i due quadri principali (blu) sono bloccati: "Sblocca quadri principali" per spostarli
+
+## Avvisi
+
+Il riquadro "Avvisi" e i segnali rossi nella scena (disco sul pavimento e
+cono sopra le pareti, visibili sia dall'alto sia camminando) indicano:
+- **Uscita bloccata**: una parete attraversa un'uscita;
+- **Passaggio < 1,2 m**: due stand diversi sono più vicini della soglia
+  (una riga per coppia di stand, con la distanza minima misurata).
+
+Gli avvisi non impediscono le modifiche.
+
+## Salvare e caricare
+
+- **Salva**: salva la pianta nel browser. Se il browser non lo permette
+  (memoria disattivata o piena) scarica invece il file `espocentro-layout.json`.
+- **Scarica file**: scarica sempre `espocentro-layout.json`, da conservare o
+  passare ad altri.
+- **Carica**: riprende l'ultima pianta salvata con "Salva"; se non ce n'è,
+  chiede un file. **Carica da file** chiede sempre un file `.json`.
+  Un file danneggiato o di un'altra versione viene rifiutato con un messaggio
+  e la pianta attuale resta com'era.
+- **Ripristina pianta**: torna alla disposizione iniziale (chiede conferma).
+- Ogni modifica viene anche salvata in automatico nel browser (in uno spazio
+  separato da "Salva") e ritrovata alla riapertura della pagina.
+
+Il salvataggio nel browser vale solo per quel browser su quel computer: per
+spostare la pianta altrove usare "Scarica file" e "Carica da file".
+
+## Valori provvisori e come correggerli
+
+Le misure sono stime dalla pianta e vanno verificate sul posto. Sono tutte in
+`js/config.js`, nell'oggetto `CONFIG` (metri; X lungo il lato lungo da 0 a 70,
+Z lungo il lato corto da 0 a 19,5; il lato lungo sinistro è z = 0):
+
+| Voce | Dove | Valore attuale |
+|---|---|---|
+| Padiglione | `hall` | 70 x 19,5 x 6,5 m |
+| Altezza pareti stand | `wallHeight` | 2,5 m |
+| Uscite | `exits` (`x`, `z` = centro, `width`) | x 4 e 66 su z = 0, x 57 su z = 19,5; larghe 3 m |
+| WC | `wcs` (`x`, `z` = centro, `w`, `d`) | x 2 e 68, z 18,5; 3 x 2 m |
+| Bar | `bar` | x 60, z 18,5; 3 x 1 m |
+| Quadri principali | `mainBoards` | x 4 e 66, z 19,2 |
+| Dimensione quadretti | `boardSize` | 0,6 x 0,3 x 1,2 m |
+| Soglia passaggio | `minGap` | 1,2 m |
+| Passo snap | `snap` | 0,1 m |
+
+Per correggere: aprire `js/config.js` con un editor di testo, cambiare il
+numero, salvare e ricaricare la pagina. La disposizione iniziale degli stand
+è in `initialLayout()` nello stesso file.
+
+Attenzione: una pianta salvata (nel browser o in un file) conserva pareti e
+quadretti come erano; se si cambiano le misure del padiglione conviene usare
+"Ripristina pianta" e rifare le modifiche.
+
+## Limiti noti
+
+- La camminata funziona solo su computer (serve il blocco del puntatore);
+  su telefono e tablet la pagina si apre nella vista dall'alto.
+- Camminando si urta contro pareti, WC e bar, ma non contro i quadretti.
+- Gli stand B/C/F, la galleria e le aste tra file diverse non sono modellati.
+
+## Test
+
+```
+node --test espocentro-3d/tests/*.test.js
+node espocentro-3d/tests/smoke.mjs
+```
+
+Il secondo richiede Playwright con Chromium.

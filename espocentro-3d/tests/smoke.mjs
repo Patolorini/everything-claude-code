@@ -11,7 +11,11 @@
 // not pan the view, R, Canc, "Aggiungi parete", Snap; no rebuild while a drag
 // changes nothing, R/Canc ignored mid-drag), the electrical boards ("Quadretti"
 // tool, board API, main-board lock, size panel, per-stand list, distance label,
-// real board drags, leak-free rebuild with boards) and saves screenshots to SMOKE_OUT_DIR
+// real board drags, leak-free rebuild with boards), warnings (blocked exit,
+// narrow passage deduped per stand pair, leak-free markers), save/load (failed
+// loads never half-apply, errors as plain text, Salva/Carica/Scarica/Ripristina,
+// silent autosave and boot restore, throwing localStorage -> download) and
+// saves screenshots to SMOKE_OUT_DIR
 // (default: os.tmpdir()).
 //
 // Run: node espocentro-3d/tests/smoke.mjs
@@ -35,6 +39,8 @@ const walkPath = path.join(outDir, 'espocentro-smoke-walk.png');
 const editPath = path.join(outDir, 'espocentro-smoke-edit.png');
 const editAfterPath = path.join(outDir, 'espocentro-smoke-edit-after.png');
 const boardsPath = path.join(outDir, 'espocentro-smoke-boards.png');
+const finalTopPath = path.join(outDir, 'espocentro-final-top.png');
+const finalWalkPath = path.join(outDir, 'espocentro-final-walk.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -726,6 +732,326 @@ async function checkBoards(page) {
   for (const p of problems) fail(p);
 }
 
+// ---- warnings, save/load (Task 9) --------------------------------------------
+// Snapshot of what a load must leave untouched (layout reference, wall meshes)
+// plus the status line and warnings panel as plain text.
+const uiState = (page) => page.evaluate(() => {
+  const EC = window.EC;
+  let meshes = 0;
+  EC.api.root.stands.traverse((o) => { if (o.isMesh && o.userData.kind === 'standWall') meshes++; });
+  const st = document.getElementById('status');
+  const items = Array.from(document.querySelectorAll('#warnings-list li'));
+  const overlay = EC.api.scene.getObjectByName('warningsOverlay');
+  return {
+    same: EC.state.layout === window.__before,
+    walls: EC.state.layout.walls.length,
+    boards: EC.state.layout.boards.length,
+    meshes,
+    selection: EC.state.selection,
+    status: st ? st.textContent : null,
+    statusError: st ? st.classList.contains('error') : null,
+    statusChildren: st ? st.children.length : null,
+    warnings: items.map((li) => li.textContent),
+    warningChildren: items.reduce((n, li) => n + li.querySelectorAll('img,script').length, 0),
+    markers: overlay ? overlay.children.length : -1,
+    overlayInStands: !!overlay && overlay.parent === EC.api.root.stands
+  };
+});
+
+async function checkWarningsAndFiles(page) {
+  const problems = [];
+  const have = await page.evaluate(() => ({
+    refresh: typeof window.EC.refreshWarnings === 'function',
+    files: !!window.EC.files && ['save', 'load', 'loadFromFile', 'download', 'reset', 'loadText'].every((k) => typeof window.EC.files[k] === 'function'),
+    ui: ['#warnings-list', '#status', '#save-layout', '#load-layout', '#load-file-button', '#download-layout', '#reset-layout', '#load-file', '#snap-toggle']
+      .filter((s) => !document.querySelector(s))
+  }));
+  if (!have.refresh) fail('EC.refreshWarnings is not a function');
+  if (!have.files) fail('EC.files API missing (save, load, loadFromFile, download, reset, loadText)');
+  if (have.ui.length) fail('missing UI elements: ' + have.ui.join(', '));
+  if (!have.refresh || !have.files || have.ui.length) return;
+
+  const fresh = () => page.evaluate(() => {
+    const EC = window.EC;
+    EC.state.layout = EC.initialLayout();
+    EC.state.selection = null;
+    EC.rebuild();
+    EC.refreshWarnings();
+  });
+  const mark = () => page.evaluate(() => { window.__before = window.EC.state.layout; });
+
+  // ---- warnings: blocked exit, then a narrow passage ----
+  await page.evaluate(() => window.EC.setMode('top'));
+  await fresh();
+  let s = await uiState(page);
+  if (s.warnings.length !== 1 || !/Nessun avviso/.test(s.warnings[0])) problems.push('initial layout should list "Nessun avviso": ' + JSON.stringify(s.warnings));
+  if (s.markers !== 0) problems.push('initial layout has ' + s.markers + ' warning markers');
+  // s1-w1 runs (5.8, 6.7)-(9.7, 6.7): moved by (-3, -6.7) it lies on z = 0 from
+  // x = 2.8 to 6.7, across exit-left-1 (x 2.5..5.5).
+  const moved = await page.evaluate(() => window.EC.editor.moveWall('s1-w1', -3, -6.7));
+  const w = await page.evaluate(() => window.EC.state.layout.walls.find((x) => x.id === 's1-w1'));
+  if (!moved || w.z1 !== 0 || w.z2 !== 0 || !(w.x1 < 5.5 && w.x2 > 2.5)) problems.push('test setup: s1-w1 not moved across exit-left-1: ' + JSON.stringify(w));
+  let list = await page.evaluate(() => window.EC.clearanceWarnings(window.EC.state.layout.walls, window.EC.CONFIG.exits, window.EC.CONFIG.minGap));
+  if (list.filter((x) => x.kind === 'exit').length !== 1 || list.length !== 1) problems.push('expected exactly one exit warning: ' + JSON.stringify(list));
+  s = await uiState(page);
+  if (s.warnings.length !== 1 || s.warnings[0] !== 'Uscita bloccata: exit-left-1') problems.push('panel after blocking exit-left-1: ' + JSON.stringify(s.warnings));
+  if (s.markers < 1) problems.push('no warning marker drawn for the blocked exit');
+  if (s.overlayInStands) problems.push('warnings overlay lives inside root.stands');
+
+  // Narrow passage: s2-w4 (x = 12.6) moved 2.5 m towards s1 (x = 9.7) -> 0.40 m.
+  // Several wall pairs of s1/s2 are closer than 1.2 m; the panel shows one line.
+  const moved2 = await page.evaluate(() => window.EC.editor.moveWall('s2-w4', -2.5, 0));
+  if (!moved2) problems.push('a wall edit was blocked while a warning was showing');
+  list = await page.evaluate(() => window.EC.clearanceWarnings(window.EC.state.layout.walls, window.EC.CONFIG.exits, window.EC.CONFIG.minGap));
+  const gaps = list.filter((x) => x.kind === 'gap');
+  if (gaps.length < 2) problems.push('test setup: expected several wall-pair gap warnings, got ' + gaps.length);
+  s = await uiState(page);
+  const gapLines = s.warnings.filter((t) => t.startsWith('Passaggio < 1,2 m'));
+  if (gapLines.length !== 1 || gapLines[0] !== 'Passaggio < 1,2 m: 0,40 m tra s1 e s2') problems.push('gap warnings not deduped per stand pair: ' + JSON.stringify(s.warnings));
+  if (s.warnings.length !== 2) problems.push('expected 2 panel lines (exit + gap): ' + JSON.stringify(s.warnings));
+  if (s.markers < 2) problems.push('expected a marker per listed warning, got ' + s.markers);
+
+  // Markers are disposed on refresh: GPU memory stable over refreshes. Only
+  // drawn geometry is counted, so use the fitted top view (markers in frame).
+  await page.click('#toolbar [data-mode="top"]');
+  const mem = await page.evaluate(() => {
+    const EC = window.EC;
+    EC.api.render();
+    const m0 = { g: EC.api.renderer.info.memory.geometries, t: EC.api.renderer.info.memory.textures };
+    for (let i = 0; i < 5; i++) { EC.refreshWarnings(); EC.api.render(); }
+    const m1 = { g: EC.api.renderer.info.memory.geometries, t: EC.api.renderer.info.memory.textures };
+    return { m0, m1 };
+  });
+  if (mem.m0.g !== mem.m1.g || mem.m0.t !== mem.m1.t) problems.push('refreshWarnings leaks GPU memory: ' + JSON.stringify(mem));
+  // Board edits refresh (and autosave) too.
+  const bId = await page.evaluate(() => window.EC.editor.addBoard('s5', 34, 9));
+  if (!bId) problems.push('addBoard failed with warnings showing');
+
+  // ---- failed loads never half-apply; errors are plain text ----
+  const good = await page.evaluate(() => window.EC.serialize(window.EC.state.layout));
+  const g = JSON.parse(good);
+  const badCases = [
+    ['{bad', '{bad'],
+    ['empty', ''],
+    ['version 2', JSON.stringify(Object.assign({}, g, { version: 2 }))],
+    ['bad board', JSON.stringify(Object.assign({}, g, { boards: g.boards.concat([{ id: 'x', standId: 's1', kind: 'stand', x: 1, z: 1, rot: 0, w: 0, d: 0.3, h: 1.2 }]) }))],
+    ['html id', JSON.stringify(Object.assign({}, g, { walls: g.walls.concat([Object.assign({}, g.walls[0]), Object.assign({}, g.walls[0])]).map((x, i, a) => (i >= a.length - 2 ? Object.assign({}, x, { id: '<img src=x onerror=window.__xss=1>' }) : x)) }))]
+  ];
+  for (const [name, text] of badCases) {
+    await mark();
+    const s0 = await uiState(page);
+    const res = await page.evaluate((t) => { try { return window.EC.files.loadText(t); } catch (e) { return 'threw: ' + e.message; } }, text);
+    s = await uiState(page);
+    if (res !== false) problems.push('loadText(' + name + ') returned ' + JSON.stringify(res));
+    if (!s.same || s.meshes !== s0.meshes || s.walls !== s0.walls) problems.push('loadText(' + name + ') changed the layout');
+    if (!s.statusError || !/^Caricamento non riuscito: ./.test(s.status)) problems.push('loadText(' + name + ') did not show an error: ' + JSON.stringify(s.status));
+    if (s.statusChildren !== 0) problems.push('status line has child elements after ' + name + ' (innerHTML?)');
+    if (JSON.stringify(s.warnings) !== JSON.stringify(s0.warnings)) problems.push('warnings changed after a failed load (' + name + ')');
+  }
+  s = await uiState(page);
+  if (!s.status.includes('<img src=x')) problems.push('html in an error was not shown as literal text: ' + s.status);
+  if (await page.evaluate(() => window.__xss)) problems.push('html in an error was executed');
+
+  // Bad file through the hidden file input.
+  await mark();
+  await page.evaluate(() => { document.getElementById('status').textContent = ''; });
+  await page.setInputFiles('#load-file', { name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{bad') });
+  await page.waitForFunction(() => /non riuscito/.test(document.getElementById('status').textContent), null, { timeout: 5000 }).catch(() => {});
+  s = await uiState(page);
+  if (!s.same || !s.statusError || !/JSON/.test(s.status)) problems.push('bad file: layout changed or no error: ' + JSON.stringify(s.status));
+
+  // Good file: replaces the layout, clears the selection, refreshes warnings.
+  const four = JSON.stringify({ version: 1, walls: [
+    { id: 'a1', standId: 'a', x1: 3, z1: 0, x2: 6, z2: 0 }, { id: 'a2', standId: 'a', x1: 6, z1: 0, x2: 6, z2: 3 },
+    { id: 'b1', standId: 'b', x1: 6.5, z1: 0.5, x2: 6.5, z2: 3 }, { id: 'b2', standId: 'b', x1: 6.5, z1: 3, x2: 9, z2: 3 }
+  ], boards: [] });
+  await page.evaluate(() => window.EC.editor.selectBoard(window.EC.state.layout.boards[0].id));
+  await page.setInputFiles('#load-file', { name: 'ok.json', mimeType: 'application/json', buffer: Buffer.from(four) });
+  await page.waitForFunction(() => window.EC.state.layout.walls.length === 4, null, { timeout: 5000 }).catch(() => {});
+  s = await uiState(page);
+  if (s.walls !== 4 || s.meshes !== 4 || s.boards !== 0) problems.push('good file not applied: ' + JSON.stringify(s));
+  if (s.selection !== null) problems.push('selection not cleared after a load');
+  if (s.statusError || !/caricata/i.test(s.status)) problems.push('good file: status ' + JSON.stringify(s.status));
+  if (JSON.stringify(s.warnings) !== JSON.stringify(['Uscita bloccata: exit-left-1', 'Passaggio < 1,2 m: 0,50 m tra a e b'])) problems.push('warnings not refreshed after a load: ' + JSON.stringify(s.warnings));
+
+  // ---- Salva / Carica ----
+  await page.click('#save-layout');
+  s = await uiState(page);
+  const stored = await page.evaluate(() => localStorage.getItem(window.EC.STORAGE_KEY));
+  if (!stored || JSON.parse(stored).walls.length !== 4) problems.push('Salva did not store the layout');
+  if (s.statusError || !/salvata/i.test(s.status)) problems.push('Salva status: ' + JSON.stringify(s.status));
+  await fresh();
+  await page.click('#load-layout');
+  s = await uiState(page);
+  if (s.walls !== 4 || s.meshes !== 4) problems.push('Carica did not restore the saved layout: ' + s.walls);
+  // A corrupt saved slot: error, layout untouched, no file picker needed.
+  await page.evaluate(() => localStorage.setItem(window.EC.STORAGE_KEY, '{"version":1,"walls":"nope","boards":[]}'));
+  await mark();
+  await page.click('#load-layout');
+  s = await uiState(page);
+  if (!s.same || !s.statusError || !/walls/.test(s.status)) problems.push('corrupt saved slot: ' + JSON.stringify(s));
+  // Nothing saved: Carica opens the file picker.
+  await page.evaluate(() => localStorage.removeItem(window.EC.STORAGE_KEY));
+  const chooser = page.waitForEvent('filechooser', { timeout: 3000 }).then(() => true, () => false);
+  await page.click('#load-layout');
+  if (!(await chooser)) problems.push('Carica with nothing saved did not open the file picker');
+  const chooser2 = page.waitForEvent('filechooser', { timeout: 3000 }).then(() => true, () => false);
+  await page.click('#load-file-button');
+  if (!(await chooser2)) problems.push('"Carica da file" did not open the file picker');
+
+  // "Scarica file" always offers the JSON.
+  const dl = page.waitForEvent('download', { timeout: 5000 });
+  await page.click('#download-layout');
+  try {
+    const d = await dl;
+    if (d.suggestedFilename() !== 'espocentro-layout.json') problems.push('download name ' + d.suggestedFilename());
+    const p = await d.path();
+    const ok = await page.evaluate((t) => window.EC.parseLayout(t).ok, fs.readFileSync(p, 'utf8'));
+    if (!ok) problems.push('downloaded layout does not parse');
+  } catch (e) { problems.push('"Scarica file" did not download: ' + e.message); }
+
+  // ---- Ripristina pianta: dismissing the confirm keeps the layout ----
+  await mark();
+  page.once('dialog', (d) => d.dismiss());
+  await page.click('#reset-layout');
+  s = await uiState(page);
+  if (!s.same) problems.push('Ripristina changed the layout although the confirm was dismissed');
+  page.once('dialog', (d) => d.accept());
+  await page.click('#reset-layout');
+  s = await uiState(page);
+  if (s.walls !== 36 || s.meshes !== 36 || s.warnings.length !== 1 || !/Nessun avviso/.test(s.warnings[0])) problems.push('Ripristina did not restore the initial layout: ' + JSON.stringify(s));
+  if (s.statusError || !/ripristinata/i.test(s.status)) problems.push('Ripristina status: ' + JSON.stringify(s.status));
+  if ((await page.evaluate(() => window.EC.files.reset(true))) !== true) problems.push('EC.files.reset(true) did not bypass the confirm');
+
+  // ---- autosave: silent, debounced ----
+  await page.evaluate(() => window.EC.editor.moveWall('s3-w1', 0, -1));
+  await page.waitForTimeout(800);
+  const auto = await page.evaluate(() => {
+    const t = localStorage.getItem(window.EC.files.AUTOSAVE_KEY);
+    const w = t && JSON.parse(t).walls.find((x) => x.id === 's3-w1');
+    return w ? w.z1 : null;
+  });
+  if (auto !== 5.7) problems.push('autosave did not store the edit: s3-w1 z1 = ' + auto);
+
+  for (const p of problems) fail(p);
+}
+
+// Fresh contexts: autosave restore, corrupt autosave, throwing localStorage.
+async function checkStorageContexts(browser) {
+  const problems = [];
+  async function open(init, tag) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, acceptDownloads: true });
+    const errors = [];
+    if (init) await context.addInitScript(init);
+    const page = await context.newPage();
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(tag + ' console: ' + m.text()); });
+    page.on('pageerror', (e) => errors.push(tag + ' pageerror: ' + e.message));
+    await page.goto(pathToFileURL(indexPath).href);
+    await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+    return { context, page, errors };
+  }
+
+  // Autosave restore across a reload; nothing shown on the silent path.
+  {
+    const { context, page, errors } = await open(null, 'autosave');
+    await page.evaluate(() => window.EC.editor.moveWall('s4-w1', 0, -2));
+    await page.waitForTimeout(800);
+    const page2 = await context.newPage();
+    page2.on('pageerror', (e) => errors.push('autosave reload pageerror: ' + e.message));
+    await page2.goto(pathToFileURL(indexPath).href);
+    await page2.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+    const r = await page2.evaluate(() => ({
+      z: window.EC.state.layout.walls.find((w) => w.id === 's4-w1').z1,
+      status: document.getElementById('status').textContent
+    }));
+    if (r.z !== 4.7) problems.push('autosaved layout not restored on boot: s4-w1 z1 = ' + r.z);
+    if (r.status !== '') problems.push('boot shows a status message: ' + JSON.stringify(r.status));
+    problems.push(...errors);
+    await context.close();
+  }
+
+  // Corrupt autosave: boot on the initial layout, silently.
+  {
+    const { context, page, errors } = await open(() => {
+      try { localStorage.setItem('espocentro-padiglione-a-v1-autosave', '{bad'); } catch (e) { /* ignore */ }
+    }, 'corrupt autosave');
+    const r = await page.evaluate(() => ({ walls: window.EC.state.layout.walls.length, status: document.getElementById('status').textContent }));
+    if (r.walls !== 36 || r.status !== '') problems.push('corrupt autosave: ' + JSON.stringify(r));
+    problems.push(...errors);
+    await context.close();
+  }
+
+  // Throwing localStorage: a getter that throws, and methods that throw.
+  const stubs = {
+    'throwing getter': () => {
+      Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new DOMException('denied', 'SecurityError'); } });
+    },
+    'throwing methods': () => {
+      for (const k of ['getItem', 'setItem', 'removeItem', 'clear', 'key']) {
+        Storage.prototype[k] = function () { throw new DOMException('quota', 'QuotaExceededError'); };
+      }
+    }
+  };
+  for (const [tag, init] of Object.entries(stubs)) {
+    const { context, page, errors } = await open(init, tag);
+    const boot = await page.evaluate(() => window.EC.state.layout.walls.length);
+    if (boot !== 36) problems.push(tag + ': boot layout has ' + boot + ' walls');
+    await page.evaluate(() => window.EC.editor.moveWall('s1-w1', 0, -1)); // schedules a (failing) autosave
+    const dl = page.waitForEvent('download', { timeout: 5000 });
+    const threw = await page.evaluate(() => { try { window.EC.files.save(); return null; } catch (e) { return e.message; } });
+    if (threw) problems.push(tag + ': Salva threw ' + threw);
+    try {
+      const d = await dl;
+      if (d.suggestedFilename() !== 'espocentro-layout.json') problems.push(tag + ': download name ' + d.suggestedFilename());
+      const text = fs.readFileSync(await d.path(), 'utf8');
+      const ok = await page.evaluate((t) => { const r = window.EC.parseLayout(t); return r.ok && r.layout.walls.find((w) => w.id === 's1-w1').z1 === 5.7; }, text);
+      if (!ok) problems.push(tag + ': downloaded file is not the current layout');
+    } catch (e) {
+      problems.push(tag + ': Salva did not trigger a download: ' + e.message);
+    }
+    const status = await page.evaluate(() => document.getElementById('status').textContent);
+    if (!/espocentro-layout\.json/.test(status)) problems.push(tag + ': status does not mention the download: ' + JSON.stringify(status));
+    // Carica falls back to the file picker; the button click must not throw.
+    const chooser = page.waitForEvent('filechooser', { timeout: 3000 }).then(() => true, () => false);
+    await page.click('#load-layout');
+    if (!(await chooser)) problems.push(tag + ': Carica did not open the file picker');
+    await page.waitForTimeout(700); // let the debounced autosave run (and fail silently)
+    problems.push(...errors);
+    console.log('storage (' + tag + '): boot ok, Salva downloaded espocentro-layout.json');
+    await context.close();
+  }
+  for (const p of problems) fail(p);
+}
+
+// Final screenshots: a blocked exit and a narrow passage, top and walk view.
+async function finalScreenshots(page) {
+  const ok = await page.evaluate(() => typeof window.EC.refreshWarnings === 'function');
+  if (!ok) return;
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.files.reset(true);
+    EC.editor.moveWall('s1-w1', -3, -6.7); // across exit-left-1
+    EC.editor.moveWall('s9-w4', -2.5, 0); // s9 left wall (x 60.2) to 0.40 m from s8 (x 57.3)
+    EC.setMode('top');
+    EC.refreshWarnings();
+  });
+  await page.click('#toolbar [data-mode="top"]'); // fitted view
+  const lines = await page.evaluate(() => Array.from(document.querySelectorAll('#warnings-list li')).map((li) => li.textContent));
+  if (JSON.stringify(lines) !== JSON.stringify(['Uscita bloccata: exit-left-1', 'Passaggio < 1,2 m: 0,40 m tra s8 e s9'])) fail('final screenshot warnings: ' + JSON.stringify(lines));
+  await page.screenshot({ path: finalTopPath });
+  console.log('final top view (warnings): ' + finalTopPath);
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.setMode('walk');
+    const cam = EC.api.camera;
+    cam.position.set(64, 1.7, 3);
+    cam.lookAt(57.5, 1.6, 9.75); // towards the s8/s9 narrow passage
+    EC.api.render();
+  });
+  await page.screenshot({ path: finalWalkPath });
+  console.log('final walk view (warnings): ' + finalWalkPath);
+}
+
 async function main() {
   if (!fs.existsSync(indexPath)) {
     fail('index.html not found at ' + indexPath);
@@ -934,6 +1260,9 @@ async function main() {
       await checkEditor(page);
       await checkWallDragRulings(page);
       await checkBoards(page);
+      await checkWarningsAndFiles(page);
+      await finalScreenshots(page);
+      await checkStorageContexts(browser);
     }
     console.log('scene: walls=' + report.walls + ' standWalls=' + report.standWalls + ' rods=' + report.rods +
       ' lanterns=' + report.lanterns + ' memory=' + JSON.stringify(report.memory) + ' camera=' + JSON.stringify(report.camera));

@@ -37,7 +37,8 @@
  *   addBoard(standId, x, z) -> id | null; moveBoard(id, x, z),
  *   rotateBoard(id), deleteBoard(id), setBoardSize(id, w, d, h) -> boolean.
  *   They apply the core edit to EC.state.layout (EC.state.snapOn, current
- *   unlock state), then EC.rebuild(); false / null leaves the layout as it was.
+ *   unlock state), then EC.rebuild() and EC.refreshWarnings() (when defined,
+ *   it also autosaves); false / null leaves the layout as it was.
  *   Also selectBoard(id|null) -> boolean, isBoardsActive(),
  *   setBoardsActive(bool), setMainUnlocked(bool), isMainUnlocked(),
  *   boardLabelText() -> the label text of the selected board | null.
@@ -413,6 +414,7 @@
       if (!res) return false;
       EC.state.layout = res.layout;
       EC.rebuild(); // renders: the label and highlight follow
+      if (typeof EC.refreshWarnings === 'function') EC.refreshWarnings(); // also autosaves
       syncUi();
       return true;
     }

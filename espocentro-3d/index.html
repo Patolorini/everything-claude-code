@@ -45,6 +45,21 @@
                    background: rgba(20, 22, 25, 0.88); color: #f2f2f2; font: 12px system-ui, sans-serif;
                    white-space: nowrap; pointer-events: none; }
     #board-label[hidden] { display: none; }
+    #side-panel { position: fixed; bottom: 12px; left: 12px; display: flex; flex-direction: column; gap: 6px;
+                  width: min(300px, calc(100vw - 24px)); max-height: 40vh; overflow: auto;
+                  color: #f2f2f2; font: 13px system-ui, sans-serif; }
+    #file-panel { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-radius: 4px; background: rgba(20, 22, 25, 0.8); }
+    #file-panel button { padding: 5px 10px; border: 1px solid #5a5f66; border-radius: 4px; cursor: pointer;
+                         background: #2a2d31; color: #f2f2f2; font: 13px system-ui, sans-serif; }
+    #status { padding: 5px 8px; border-radius: 4px; background: rgba(20, 22, 25, 0.8); color: #b9e6b0; overflow-wrap: anywhere; }
+    #status.error { color: #ffb4a8; }
+    #status:empty { display: none; }
+    #warnings { padding: 6px 8px; border-radius: 4px; background: rgba(20, 22, 25, 0.8); }
+    #warnings h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+    #warnings-list { margin: 0; padding: 0 0 0 18px; }
+    #warnings-list li { color: #ff8a80; }
+    #warnings-list li.none { list-style: none; margin-left: -18px; color: #b9e6b0; }
+    #load-file { display: none; }
     @media (max-width: 560px) {
       #toolbar { top: 44px; left: 12px; right: auto; }
       #editor-panel, #boards-panel { top: 86px; left: 12px; right: auto; }
@@ -88,6 +103,21 @@
       <span class="swatch" style="background:#69717a"></span> stand. Trascina un quadretto per spostarlo</span>
   </div>
   <div id="board-label" hidden></div>
+  <div id="side-panel">
+    <div id="file-panel" role="group" aria-label="Salva e carica la pianta">
+      <button type="button" id="save-layout" title="Salva nel browser (se non disponibile scarica il file)">Salva</button>
+      <button type="button" id="load-layout" title="Carica la pianta salvata nel browser, altrimenti da file">Carica</button>
+      <button type="button" id="load-file-button" title="Carica un file .json">Carica da file</button>
+      <button type="button" id="download-layout" title="Scarica espocentro-layout.json">Scarica file</button>
+      <button type="button" id="reset-layout" title="Torna alla pianta iniziale">Ripristina pianta</button>
+      <input type="file" id="load-file" accept=".json,application/json" tabindex="-1" aria-hidden="true">
+    </div>
+    <div id="status" role="status" aria-live="polite"></div>
+    <section id="warnings" aria-label="Avvisi">
+      <h2>Avvisi (<span id="warnings-count">0</span>)</h2>
+      <ul id="warnings-list"></ul>
+    </section>
+  </div>
   <div id="walk-hint" hidden>Clicca sulla vista per camminare: WASD o frecce, mouse per guardare, Maiusc per correre, Esc per uscire</div>
 
   <script src="vendor/three.min.js"></script>
@@ -99,6 +129,8 @@
   <script src="js/walk.js"></script>
   <script src="js/editor.js"></script>
   <script src="js/boards.js"></script>
+  <script src="js/warnings.js"></script>
+  <script src="js/files.js"></script>
   <script>
     (function () {
       'use strict';
@@ -109,7 +141,10 @@
       EC.setMode(nav.walkSupported ? 'walk' : 'top'); // walk needs pointer lock (desktop)
       EC.initEditor(document.getElementById('view'), document.getElementById('toolbar')); // "Pareti" tool (top view)
       EC.initBoards(document.getElementById('view'), document.getElementById('toolbar')); // "Quadretti" tool (top view)
+      EC.initWarnings(); // EC.refreshWarnings: red markers + "Avvisi" panel
+      EC.initFiles(); // restores the autosave (silently), Salva / Carica / Ripristina, autosave
       EC.rebuild(); // builds stands, rods, lanterns and boards, then renders the active camera
+      EC.refreshWarnings();
       EC.ready = true;
     })();
   </script>

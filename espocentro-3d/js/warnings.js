@@ -1,0 +1,182 @@
+/*
+ * Espocentro Padiglione A - clearance warnings (panel + red markers).
+ *
+ * Pure part (Node and browser):
+ *   formatMetres(v, decimals?) -> '1,2' / '0,85' (decimal comma). Without
+ *     decimals the value is rounded to 2 decimals and trailing zeros dropped;
+ *     with decimals it is padded (formatMetres(0.5, 2) -> '0,50').
+ *   displayWarnings(walls, exits, minGap) -> DisplayWarning[]:
+ *     {kind:'exit', exitId, x, z, value}   one per blocked exit, CONFIG order;
+ *     {kind:'gap', standIds:[a, b], x, z, value}  one per stand PAIR closer
+ *       than minGap: clearanceWarnings reports one per wall pair, so it is run
+ *       once per pair of stands (walls grouped by wall.standId) and the
+ *       smallest value is kept, with its marker position. standIds are
+ *       sorted; gaps are sorted by value, then by standIds.
+ *     Built on geometry.clearanceWarnings; inputs are never mutated.
+ *   warningText(w, minGap) -> 'Uscita bloccata: <exitId>' |
+ *     'Passaggio < 1,2 m: 0,85 m tra s3 e s4'.
+ *
+ * Browser part, EC.initWarnings() (once only; after EC.createScene):
+ *   EC.refreshWarnings(): recomputes displayWarnings(EC.state.layout.walls,
+ *   CONFIG.exits, CONFIG.minGap), replaces the red markers in the scene group
+ *   'warningsOverlay' (outside root.stands; old geometries/materials are
+ *   disposed) and the lines of #warnings-list (textContent only; "Nessun
+ *   avviso" when empty), renders once, then calls EC.onLayoutChanged() when
+ *   defined (files.js: debounced autosave). Editors call it after every edit.
+ *   Markers: a red disc on the floor (read from above) and a red beacon above
+ *   the 2.5 m wall tops (read in the walk view). Warnings never block edits.
+ *
+ * Classic script with a UMD tail; load after geometry.js.
+ */
+(function () {
+  'use strict';
+
+  function deps() {
+    if (typeof module !== 'undefined') return { clearanceWarnings: require('./geometry.js').clearanceWarnings };
+    return { clearanceWarnings: window.EC.clearanceWarnings };
+  }
+
+  function formatMetres(v, decimals) {
+    var t = decimals === undefined ? String(Math.round(v * 100) / 100) : v.toFixed(decimals);
+    return t.replace('.', ',');
+  }
+
+  function byId(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+
+  function displayWarnings(walls, exits, minGap) {
+    var clearance = deps().clearanceWarnings;
+    walls = walls || [];
+    var out = [];
+    (exits || []).forEach(function (ex) {
+      clearance(walls, [ex], 0).forEach(function (w) {
+        if (w.kind === 'exit') out.push({ kind: 'exit', exitId: ex.id, x: w.x, z: w.z, value: w.value });
+      });
+    });
+
+    var groups = {};
+    var ids = [];
+    walls.forEach(function (w) {
+      if (!groups[w.standId]) {
+        groups[w.standId] = [];
+        ids.push(w.standId);
+      }
+      groups[w.standId].push(w);
+    });
+    ids.sort(byId);
+    var gaps = [];
+    for (var i = 0; i < ids.length; i++) {
+      for (var j = i + 1; j < ids.length; j++) {
+        var best = null;
+        clearance(groups[ids[i]].concat(groups[ids[j]]), [], minGap).forEach(function (w) {
+          if (w.kind === 'gap' && (!best || w.value < best.value)) best = w;
+        });
+        if (best) gaps.push({ kind: 'gap', standIds: [ids[i], ids[j]], x: best.x, z: best.z, value: best.value });
+      }
+    }
+    gaps.sort(function (a, b) {
+      return a.value - b.value || byId(a.standIds[0], b.standIds[0]) || byId(a.standIds[1], b.standIds[1]);
+    });
+    return out.concat(gaps);
+  }
+
+  function warningText(w, minGap) {
+    if (w.kind === 'exit') return 'Uscita bloccata: ' + w.exitId;
+    return 'Passaggio < ' + formatMetres(minGap) + ' m: ' + formatMetres(w.value, 2) + ' m tra ' +
+      w.standIds[0] + ' e ' + w.standIds[1];
+  }
+
+  var API = { formatMetres: formatMetres, displayWarnings: displayWarnings, warningText: warningText };
+
+  if (typeof module !== 'undefined') {
+    module.exports = API;
+    return;
+  }
+
+  // ===========================================================================
+  // Browser: markers + panel
+  // ===========================================================================
+
+  var RED = 0xe02020;
+
+  function initWarnings() {
+    var EC = window.EC;
+    if (EC.refreshWarnings) return EC.refreshWarnings; // once only
+    var THREE = window.THREE;
+    var api = EC.api;
+    var C = EC.CONFIG;
+    var list = document.getElementById('warnings-list');
+    var count = document.getElementById('warnings-count');
+
+    var overlay = new THREE.Group();
+    overlay.name = 'warningsOverlay';
+    overlay.userData.kind = 'warningsOverlay';
+    api.scene.add(overlay);
+
+    function clear() {
+      overlay.traverse(function (o) {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) o.material.dispose();
+      });
+      overlay.clear();
+    }
+
+    function marker(w) {
+      var g = new THREE.Group();
+      g.position.set(w.x, 0, w.z);
+      g.userData = { kind: 'warningMarker', warningKind: w.kind };
+      // Translucent floor disc, read from above.
+      var disc = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.9, 0.9, 0.02, 32),
+        new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.55, depthWrite: false })
+      );
+      disc.position.y = 0.02;
+      disc.renderOrder = 5;
+      // Pole + cone beacon above the wall tops, visible while walking.
+      var pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.04, C.wallHeight + 0.6, 8),
+        new THREE.MeshBasicMaterial({ color: RED })
+      );
+      pole.position.y = (C.wallHeight + 0.6) / 2;
+      var cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.35, 0.7, 16),
+        new THREE.MeshBasicMaterial({ color: RED })
+      );
+      cone.rotation.x = Math.PI; // point down at the problem
+      cone.position.y = C.wallHeight + 0.95;
+      g.add(disc, pole, cone);
+      return g;
+    }
+
+    function refreshWarnings() {
+      var warnings = displayWarnings(EC.state.layout.walls, C.exits, C.minGap);
+      clear();
+      warnings.forEach(function (w) { overlay.add(marker(w)); });
+      if (list) {
+        while (list.firstChild) list.removeChild(list.firstChild);
+        if (!warnings.length) {
+          var none = document.createElement('li');
+          none.className = 'none';
+          none.textContent = 'Nessun avviso';
+          list.appendChild(none);
+        }
+        warnings.forEach(function (w) {
+          var li = document.createElement('li');
+          li.textContent = warningText(w, C.minGap);
+          list.appendChild(li);
+        });
+      }
+      if (count) count.textContent = String(warnings.length);
+      if (typeof api.render === 'function') api.render();
+      if (typeof EC.onLayoutChanged === 'function') EC.onLayoutChanged();
+      return warnings;
+    }
+
+    EC.refreshWarnings = refreshWarnings;
+    return refreshWarnings;
+  }
+
+  API.initWarnings = initWarnings;
+  window.EC = Object.assign(window.EC || {}, API);
+})();
