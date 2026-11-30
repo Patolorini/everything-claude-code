@@ -1,0 +1,39 @@
+# Planimetria 3D navigabile – Espocentro, Padiglione A (Japan Matsuri)
+
+## Intento
+Uso personale: posizionare dei quadretti elettrici di esempio in ogni stand del Padiglione A, con una disposizione diversa per ogni stand. Serve precisione di posizionamento, non fotorealismo.
+
+## Obiettivi
+- Pagina web unica (Three.js), apribile dal browser senza installazioni.
+- Sala 70 × 19,5 m, altezza 6,5 m (dati da portali eventi, NON verificati; modificabili in un blocco di configurazione).
+- Stand disposti come nella pianta fornita (foto 3), adattati alle misure reali. Volumi semplici: pannelli bianchi, banco, lanterne rosse/bianche; muri in mattoni a campate come foto 1.
+- Navigazione: camminata in prima persona (WASD + mouse) e vista dall'alto.
+- Quadretti elettrici: oggetti trascinabili sul pavimento, con quote in metri (distanza da muro e stand vicini), un set di disposizione per ogni stand, salva/ricarica (file JSON / localStorage).
+
+## Non-obiettivi
+- Padiglioni B, C, F (B è un capannone temporaneo, rimandato a una fase futura).
+- Piano superiore/galleria (fascia con scale a destra della pianta).
+- Realismo fotografico, texture complesse, uso pubblico.
+
+## Anti-obiettivi
+- Quote presentate come certe quando sono stime.
+
+## Vincoli
+- Nessuna planimetria ufficiale né posizione di pilastri/uscite trovata online. Questi elementi sono stimati dalle foto e marcati "provvisori".
+- La pianta non ha proporzioni coerenti con 70 × 19,5 m: si usano le misure reali e gli stand si adattano.
+
+## Approcci considerati
+1. **Three.js in una pagina singola (scelto).** Semplice, portabile, drag con quote facile.
+2. Modello Blender/glTF realistico: più bello ma molto più lavoro, drag con quote complicato.
+3. Editor 2D con anteprima 3D: preciso ma la navigazione 3D è marginale.
+
+## Decisioni dell'utente
+- Approccio 1, solo Padiglione A. Quadretti spostabili per stand.
+
+## Scelte mie (da correggere)
+- Un unico file HTML con Three.js da CDN, posizione degli stand letta a occhio dalla pianta (9 file nel padiglione), dati in un blocco di configurazione in cima al file.
+- Unità in metri, griglia di snap 0,1 m attivabile.
+- Dimensione e tipo dei quadretti: scatola generica ~0,6 × 0,3 × 1,2 m (mia ipotesi), con altezza e dimensioni modificabili.
+
+## Lasciato al costruttore
+Dettagli visivi, controlli, UI del pannello quote.
