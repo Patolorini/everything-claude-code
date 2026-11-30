@@ -9,6 +9,7 @@ Uso personale: posizionare dei quadretti elettrici di esempio in ogni stand del 
 - Stand disposti come nella pianta fornita (foto 3), adattati alle misure reali. Volumi semplici: pannelli bianchi, banco, lanterne rosse/bianche; muri in mattoni a campate come foto 1.
 - Navigazione: camminata in prima persona (WASD + mouse) e vista dall'alto.
 - Stand alti circa 2,5 m, collegati tra loro da aste/traversi per il passaggio dei cavi elettrici. Le aste sono modellate come elementi visibili che uniscono gli stand adiacenti, in alto a 2,5 m (mia ipotesi: confermare posizione e spessore).
+- Pareti degli stand liberamente posizionabili dall'utente: ogni parete si trascina, ruota, allunga e si elimina, e se ne possono aggiungere di nuove (altezza 2,5 m, snap a 0,1 m attivabile). La disposizione di partenza viene dalla pianta, poi si modifica. Salvataggio insieme ai quadretti.
 - Due quadri elettrici principali fissi, vicino ai WC negli angoli del padiglione (nella pianta i due WC sono sul lato destro, uno in alto e uno in basso). Posizione esatta stimata e modificabile.
 - Aste anche tra file diverse: richiesto, ma rimandato a una fase successiva (per ora solo collegamenti nella stessa fila).
 - Quadretti elettrici: oggetti trascinabili sul pavimento, con quote in metri (distanza da muro e stand vicini), un set di disposizione per ogni stand, salva/ricarica (file JSON / localStorage).
@@ -38,6 +39,8 @@ Uso personale: posizionare dei quadretti elettrici di esempio in ogni stand del 
 - Unità in metri, griglia di snap 0,1 m attivabile.
 - Le aste dei cavi collegano gli stand vicini, in linea con i bordi superiori; i cavi non sono simulati, solo le aste.
 - Dimensione e tipo dei quadretti: scatola generica ~0,6 × 0,3 × 1,2 m (mia ipotesi), con altezza e dimensioni modificabili.
+
+- Modalità modifica con tre strumenti: pareti, quadretti, vista; le pareti e i quadretti si modificano nella stessa scena.
 
 ## Lasciato al costruttore
 Dettagli visivi, controlli, UI del pannello quote.
