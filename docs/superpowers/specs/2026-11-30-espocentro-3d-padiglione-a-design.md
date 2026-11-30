@@ -10,6 +10,7 @@ Uso personale: posizionare dei quadretti elettrici di esempio in ogni stand del 
 - Navigazione: camminata in prima persona (WASD + mouse) e vista dall'alto.
 - Stand alti circa 2,5 m, collegati tra loro da aste/traversi per il passaggio dei cavi elettrici. Le aste sono modellate come elementi visibili che uniscono gli stand adiacenti, in alto a 2,5 m (mia ipotesi: confermare posizione e spessore).
 - Pareti degli stand liberamente posizionabili dall'utente: ogni parete si trascina, ruota, allunga e si elimina, e se ne possono aggiungere di nuove (altezza 2,5 m, snap a 0,1 m attivabile). La disposizione di partenza viene dalla pianta, poi si modifica. Salvataggio insieme ai quadretti.
+- Tre uscite (dati dell'utente, leggibili dalle frecce nella pianta): due sul lato sinistro, una in alto e una in basso; una sul lato destro vicino alla zona bar, nello spiazzo che sporge dal padiglione. Posizione esatta stimata e modificabile; le pareti non devono bloccarle (avviso visivo se un passaggio si restringe sotto una soglia, mia proposta: 1,2 m).
 - Due quadri elettrici principali fissi, vicino ai WC negli angoli del padiglione (nella pianta i due WC sono sul lato destro, uno in alto e uno in basso). Posizione esatta stimata e modificabile.
 - Aste anche tra file diverse: richiesto, ma rimandato a una fase successiva (per ora solo collegamenti nella stessa fila).
 - Quadretti elettrici: oggetti trascinabili sul pavimento, con quote in metri (distanza da muro e stand vicini), un set di disposizione per ogni stand, salva/ricarica (file JSON / localStorage).
