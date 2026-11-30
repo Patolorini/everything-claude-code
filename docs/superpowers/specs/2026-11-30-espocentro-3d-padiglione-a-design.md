@@ -8,6 +8,7 @@ Uso personale: posizionare dei quadretti elettrici di esempio in ogni stand del 
 - Sala 70 × 19,5 m, altezza 6,5 m (dati da portali eventi, NON verificati; modificabili in un blocco di configurazione).
 - Stand disposti come nella pianta fornita (foto 3), adattati alle misure reali. Volumi semplici: pannelli bianchi, banco, lanterne rosse/bianche; muri in mattoni a campate come foto 1.
 - Navigazione: camminata in prima persona (WASD + mouse) e vista dall'alto.
+- Stand alti circa 2,5 m, collegati tra loro da aste/traversi per il passaggio dei cavi elettrici. Le aste sono modellate come elementi visibili che uniscono gli stand adiacenti, in alto a 2,5 m (mia ipotesi: confermare posizione e spessore).
 - Quadretti elettrici: oggetti trascinabili sul pavimento, con quote in metri (distanza da muro e stand vicini), un set di disposizione per ogni stand, salva/ricarica (file JSON / localStorage).
 
 ## Non-obiettivi
@@ -33,6 +34,7 @@ Uso personale: posizionare dei quadretti elettrici di esempio in ogni stand del 
 ## Scelte mie (da correggere)
 - Un unico file HTML con Three.js da CDN, posizione degli stand letta a occhio dalla pianta (9 file nel padiglione), dati in un blocco di configurazione in cima al file.
 - Unità in metri, griglia di snap 0,1 m attivabile.
+- Le aste dei cavi collegano gli stand vicini, in linea con i bordi superiori; i cavi non sono simulati, solo le aste.
 - Dimensione e tipo dei quadretti: scatola generica ~0,6 × 0,3 × 1,2 m (mia ipotesi), con altezza e dimensioni modificabili.
 
 ## Lasciato al costruttore
