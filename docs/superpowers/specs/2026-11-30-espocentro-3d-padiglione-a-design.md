@@ -9,6 +9,8 @@ Uso personale: posizionare dei quadretti elettrici di esempio in ogni stand del 
 - Stand disposti come nella pianta fornita (foto 3), adattati alle misure reali. Volumi semplici: pannelli bianchi, banco, lanterne rosse/bianche; muri in mattoni a campate come foto 1.
 - Navigazione: camminata in prima persona (WASD + mouse) e vista dall'alto.
 - Stand alti circa 2,5 m, collegati tra loro da aste/traversi per il passaggio dei cavi elettrici. Le aste sono modellate come elementi visibili che uniscono gli stand adiacenti, in alto a 2,5 m (mia ipotesi: confermare posizione e spessore).
+- Due quadri elettrici principali fissi, vicino ai WC negli angoli del padiglione (nella pianta i due WC sono sul lato destro, uno in alto e uno in basso). Posizione esatta stimata e modificabile.
+- Aste anche tra file diverse: richiesto, ma rimandato a una fase successiva (per ora solo collegamenti nella stessa fila).
 - Quadretti elettrici: oggetti trascinabili sul pavimento, con quote in metri (distanza da muro e stand vicini), un set di disposizione per ogni stand, salva/ricarica (file JSON / localStorage).
 
 ## Non-obiettivi
