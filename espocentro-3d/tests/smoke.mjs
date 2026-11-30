@@ -10,7 +10,11 @@
 // requestAnimationFrame loops), the wall editor (EC.editor API, "Pareti"
 // tool, real mouse drags of a wall body / endpoint / rotate handle that must
 // not pan the view, R, Canc, "Aggiungi parete", Snap; no rebuild while a drag
-// changes nothing, R/Canc ignored mid-drag), the electrical boards ("Quadretti"
+// changes nothing, R/Canc ignored mid-drag), wall joints (autoLink / link /
+// unlink, propagation of stretch / move, delete, save/load, no gap warning
+// between jointed walls, joint and hollow candidate markers, Collega /
+// Scollega, real drags of a joint node and of an endpoint dropped onto
+// another wall's endpoint), the electrical boards ("Quadretti"
 // tool, board API, main-board lock, size panel, per-stand list, distance label,
 // real board drags, leak-free rebuild with boards), warnings (blocked exit,
 // narrow passage deduped per stand pair, leak-free markers), save/load (failed
@@ -47,6 +51,7 @@ const finalWalkPath = path.join(outDir, 'espocentro-final-walk.png');
 const greyTopPath = path.join(outDir, 'espocentro-grey-top.png');
 const greyWalkPath = path.join(outDir, 'espocentro-grey-walk.png');
 const wcDoorPath = path.join(outDir, 'espocentro-wc-door.png');
+const jointsPath = path.join(outDir, 'espocentro-joints-top.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -445,6 +450,289 @@ async function checkWallDragRulings(page) {
   if (r.sameSpot !== 0) problems.push('wall drag rebuilt ' + r.sameSpot + ' times without any change in the wall coordinates');
   if (r.keysChanged) problems.push('R / Delete changed the wall during a wall drag');
   await page.click('#toolbar [data-tool="walls"]'); // tool off again
+  for (const p of problems) fail(p);
+}
+
+// ---- wall joints ("punti d'incontro") -----------------------------------------
+async function checkWallJoints(page) {
+  const problems = [];
+  const has = await page.evaluate(() => {
+    const e = window.EC.editor;
+    return !!e && ['linkWalls', 'unlinkWall', 'autoLinkWall', 'jointScreenPositions', 'candidateScreenPositions'].every((k) => typeof e[k] === 'function');
+  });
+  if (!has) { fail('EC.editor joint API missing (linkWalls, unlinkWall, autoLinkWall, jointScreenPositions, candidateScreenPositions)'); return; }
+
+  // Initial layout plus extra walls; warnings refreshed.
+  const setup = (extra) => page.evaluate((ws) => {
+    const EC = window.EC;
+    const l = EC.initialLayout();
+    l.walls.push(...(ws || []));
+    EC.state.layout = l;
+    EC.state.selection = null;
+    EC.rebuild();
+    EC.refreshWarnings();
+  }, extra);
+  const wall = (id) => page.evaluate((wid) => {
+    const w = window.EC.state.layout.walls.find((x) => x.id === wid);
+    return w ? Object.assign({}, w) : null;
+  }, id);
+  const screenOf = (x, z) => page.evaluate(([px, pz]) => {
+    const EC = window.EC;
+    const v = new THREE.Vector3(px, EC.CONFIG.wallHeight, pz).project(EC.getActiveCamera());
+    const r = document.getElementById('view').getBoundingClientRect();
+    return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+  }, [x, z]);
+  const dragTo = async (from, to) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 5 });
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+  };
+  const near = (p, q, eps) => Math.abs(p.x - q.x) <= eps && Math.abs(p.z - q.z) <= eps;
+  const e1 = (w) => ({ x: w.x1, z: w.z1 });
+  const e2 = (w) => ({ x: w.x2, z: w.z2 });
+  const gapCount = () => page.evaluate(() => [...document.querySelectorAll('#warnings-list li')].filter((li) => li.textContent.startsWith('Passaggio')).length);
+
+  // ---- API: autoLink, stretch / move propagation, delete, unlink ----
+  // n (stand s2) touches the s1 corner (9.7, 6.7) and the s2 corner (12.6, 6.7).
+  await setup([{ id: 's2-w9', standId: 's2', x1: 9.7, z1: 6.7, x2: 12.6, z2: 6.7 }]);
+  if ((await gapCount()) !== 1) problems.push('touching walls of s1 and s2 without a joint should give one "Passaggio" warning, got ' + (await gapCount()));
+  const api = await page.evaluate(() => {
+    const EC = window.EC;
+    const ed = EC.editor;
+    const get = (id) => Object.assign({}, EC.state.layout.walls.find((w) => w.id === id));
+    const out = {};
+    out.cands = EC.editorCore.linkCandidates(EC.state.layout).length;
+    out.links = ed.autoLinkWall('s2-w9');
+    out.n = get('s2-w9');
+    out.c1 = get('s1-w1');
+    out.c2 = get('s2-w1');
+    out.candsAfter = EC.editorCore.linkCandidates(EC.state.layout).length;
+    out.again = ed.autoLinkWall('s2-w9');
+    return out;
+  });
+  if (api.links !== 2) problems.push('autoLinkWall on a wall touching two corners returned ' + api.links + ', expected 2');
+  if (api.again !== 0) problems.push('a second autoLinkWall returned ' + api.again + ', expected 0');
+  if (!(api.n.j1 && api.n.j1 === api.c1.j2)) problems.push('s2-w9.e1 not joined to the s1 corner: ' + JSON.stringify([api.n, api.c1]));
+  if (!(api.n.j2 && api.n.j2 === api.c2.j1)) problems.push('s2-w9.e2 not joined to the s2 corner: ' + JSON.stringify([api.n, api.c2]));
+  if (!(api.cands >= 2) || api.candsAfter !== 0) problems.push('hollow candidates before/after linking: ' + api.cands + ' / ' + api.candsAfter);
+  if ((await gapCount()) !== 0) problems.push('jointed walls of different stands still give a "Passaggio" warning: ' + (await gapCount()));
+
+  const prop = await page.evaluate(() => {
+    const EC = window.EC;
+    const ed = EC.editor;
+    const get = (id) => Object.assign({}, EC.state.layout.walls.find((w) => w.id === id));
+    const out = {};
+    out.stretch = ed.stretchWall('s2-w9', 1, 9.7, 5.5);
+    out.a = [get('s2-w9'), get('s1-w1'), get('s1-w2')];
+    out.move = ed.moveWall('s2-w9', 0, 1);
+    out.b = [get('s2-w9'), get('s1-w1'), get('s1-w2'), get('s2-w1'), get('s2-w4')];
+    out.bad = ed.stretchWall('s1-w1', 2, 9.7, 12.8); // collapses s1-w2: rejected
+    out.badSame = JSON.stringify(EC.state.layout.walls.find((w) => w.id === 's1-w2')) === JSON.stringify(out.b[2]);
+    out.del = ed.deleteWall('s1-w1');
+    out.c = [get('s2-w9'), get('s1-w2'), get('s1-w4')];
+    out.members = EC.editorCore.jointMembers(EC.state.layout, out.c[0].j1).length;
+    out.unlink = ed.unlinkWall('s2-w9');
+    out.d = [get('s2-w9'), get('s2-w1'), get('s2-w4')];
+    out.unlinkAgain = ed.unlinkWall('s2-w9');
+    out.relink = ed.linkWalls('s2-w9', 2, 's2-w1', 1);
+    out.e = [get('s2-w9'), get('s2-w1')];
+    return out;
+  });
+  {
+    const [n, w1, w2] = prop.a;
+    if (prop.stretch !== true || !near(e1(n), { x: 9.7, z: 5.5 }, 1e-9) || !near(e2(w1), e1(n), 1e-9) || !near(e1(w2), e1(n), 1e-9)) problems.push('stretchWall of a joined endpoint did not move every wall of the joint: ' + JSON.stringify(prop.a));
+  }
+  {
+    const [n, w1, w2, s21, s24] = prop.b;
+    if (prop.move !== true || !near(e1(n), { x: 9.7, z: 6.5 }, 1e-9)) problems.push('moveWall did not move the wall: ' + JSON.stringify(n));
+    if (!near(e2(w1), e1(n), 1e-9) || !near(e1(w2), e1(n), 1e-9)) problems.push('moveWall did not pull the s1 walls of its joint: ' + JSON.stringify(prop.b));
+    if (!near(e1(s21), e2(n), 1e-9) || !near(e2(s24), e2(n), 1e-9)) problems.push('moveWall did not pull the s2 walls of its joint: ' + JSON.stringify(prop.b));
+  }
+  if (prop.bad !== false || !prop.badSame) problems.push('a stretch collapsing a linked wall was not rejected cleanly');
+  {
+    const [n, w2, w4] = prop.c;
+    if (prop.del !== true || prop.members !== 2) problems.push('deleteWall left the 3-member joint with ' + prop.members + ' members');
+    if (w4.j2 !== undefined) problems.push('deleteWall did not dissolve the 2-member corner joint of s1-w4: ' + JSON.stringify(w4));
+    if (!(n.j1 && n.j1 === w2.j1)) problems.push('deleteWall broke the remaining joint: ' + JSON.stringify(prop.c));
+  }
+  {
+    const [n, s21, s24] = prop.d;
+    if (prop.unlink !== true || n.j1 !== undefined || n.j2 !== undefined) problems.push('unlinkWall did not detach the wall: ' + JSON.stringify(n));
+    if (!(s21.j1 && s21.j1 === s24.j2)) problems.push('unlinkWall broke the s2 corner joint: ' + JSON.stringify(prop.d));
+    if (prop.unlinkAgain !== false) problems.push('unlinkWall on an unlinked wall returned ' + prop.unlinkAgain);
+    if (prop.relink !== true || !(prop.e[0].j2 && prop.e[0].j2 === prop.e[1].j1)) problems.push('linkWalls did not join two endpoints: ' + JSON.stringify(prop.e));
+  }
+
+  // ---- save / load keep the joints ----
+  const saved = await page.evaluate(() => {
+    const EC = window.EC;
+    const canon = () => JSON.stringify(EC.state.layout.walls.map((w) => Object.keys(w).sort().map((k) => k + ':' + w[k]).join(',')));
+    const before = canon();
+    EC.files.save();
+    const stored = JSON.parse(localStorage.getItem(EC.STORAGE_KEY));
+    EC.editor.unlinkWall('s2-w9');
+    const loaded = EC.files.load(true);
+    const after = canon();
+    return { loaded, same: before === after, storedJoints: stored.walls.filter((w) => w.j1 || w.j2).length };
+  });
+  if (!saved.loaded || !saved.same) problems.push('Salva / Carica lost the joints: ' + JSON.stringify(saved));
+  if (!(saved.storedJoints >= 36)) problems.push('saved layout carries only ' + saved.storedJoints + ' walls with joints');
+
+  // ---- Pareti tool: overlay, buttons, status ----
+  await setup([{ id: 's2-w9', standId: 's2', x1: 9.7, z1: 6.7, x2: 12.6, z2: 6.7 }]);
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]');
+  if (await page.evaluate(() => window.EC.editor.isActive())) await page.click('#toolbar [data-tool="walls"]');
+  const overlayOff = await page.evaluate(() => {
+    const EC = window.EC;
+    EC.api.render();
+    const g = EC.api.scene.getObjectByName('jointOverlay');
+    return g ? { visible: g.visible } : null;
+  });
+  if (!overlayOff) problems.push('no "jointOverlay" group in the scene');
+  else if (overlayOff.visible) problems.push('joint markers visible with the Pareti tool off');
+  await page.click('#toolbar [data-tool="walls"]');
+  const overlay = await page.evaluate(() => {
+    const EC = window.EC;
+    EC.api.render();
+    const g = EC.api.scene.getObjectByName('jointOverlay');
+    const kinds = {};
+    let standWall = 0;
+    g.traverse((o) => { if (o.userData.marker) kinds[o.userData.marker] = (kinds[o.userData.marker] || 0) + 1; if (o.userData.kind === 'standWall') standWall++; });
+    let meshes = 0;
+    EC.api.root.stands.traverse((o) => { if (o.isMesh && o.userData.kind === 'standWall') meshes++; });
+    return { visible: g.visible, kinds, standWall, meshes, walls: EC.state.layout.walls.length, joints: EC.editor.jointScreenPositions().length, cands: EC.editor.candidateScreenPositions().length, selection: EC.state.selection };
+  });
+  if (!overlay.visible) problems.push('joint markers hidden with the Pareti tool on and no selection');
+  if (overlay.kinds.joint !== 36 || overlay.joints !== 36) problems.push('expected 36 joint markers, got ' + JSON.stringify(overlay));
+  if (!(overlay.kinds.candidate >= 2) || !(overlay.cands >= 2)) problems.push('expected hollow candidate markers at the touching ends of s2-w9: ' + JSON.stringify(overlay));
+  if (overlay.standWall || overlay.meshes !== overlay.walls) problems.push('joint markers counted as walls: ' + JSON.stringify(overlay));
+
+  // Buttons and Italian status (textContent).
+  const btn = await page.evaluate(() => {
+    const EC = window.EC;
+    const st = () => document.getElementById('wall-status').textContent;
+    const out = {};
+    out.disabled = [document.getElementById('link-wall').disabled, document.getElementById('unlink-wall').disabled];
+    EC.editor.select('s2-w9');
+    document.getElementById('link-wall').click();
+    out.linked = st();
+    const n = EC.state.layout.walls.find((w) => w.id === 's2-w9');
+    out.n = Object.assign({}, n);
+    document.getElementById('link-wall').click();
+    out.none = st();
+    document.getElementById('unlink-wall').click();
+    out.unlinked = st();
+    out.after = Object.assign({}, EC.state.layout.walls.find((w) => w.id === 's2-w9'));
+    EC.editor.select(null);
+    return out;
+  });
+  if (!(btn.disabled[0] && btn.disabled[1])) problems.push('Collega / Scollega enabled without a selected wall');
+  if (!/Collegati 2 punti/.test(btn.linked) || !btn.n.j1 || !btn.n.j2) problems.push('"Collega" did not link both ends: ' + JSON.stringify(btn));
+  if (btn.none !== 'Nessun muro vicino da collegare') problems.push('"Collega" with nothing left to link said: ' + btn.none);
+  if (!/scollegat/i.test(btn.unlinked) || btn.after.j1 || btn.after.j2) problems.push('"Scollega" did not unlink: ' + JSON.stringify(btn));
+
+  // ---- real mouse drag of a joint node moves both walls ----
+  await setup([]);
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]'); // reset view, tool stays on
+  const corner = { x: 26.2 + 3.9, z: 6.7 }; // s4 corner 2 (j-s4-2): s4-w1.e2 + s4-w2.e1
+  let cs = await screenOf(corner.x, corner.z);
+  await page.mouse.move(cs.x, cs.y);
+  await page.mouse.wheel(0, -400);
+  await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(50);
+  const node = await page.evaluate(() => window.EC.editor.jointScreenPositions().find((j) => j.id === 'j-s4-2'));
+  const ppm = await page.evaluate(() => { const t = window.EC.nav.topCamera; return document.getElementById('view').clientWidth * t.zoom / (t.right - t.left); });
+  if (!node) problems.push('no screen position for joint j-s4-2');
+  else {
+    const DX = 60;
+    const DY = -45;
+    await dragTo(node, { x: node.x + DX, y: node.y + DY });
+    const a = await wall('s4-w1');
+    const b = await wall('s4-w2');
+    const want = { x: corner.x + DX / ppm, z: corner.z + DY / ppm };
+    if (!near(e2(a), want, 0.15) || !near(e1(b), e2(a), 1e-9)) problems.push('dragging joint node j-s4-2 did not move both walls: ' + JSON.stringify({ a, b, want }));
+    if (!near(e1(a), { x: 26.2, z: 6.7 }, 1e-9) || !near(e2(b), { x: 30.1, z: 12.8 }, 1e-9)) problems.push('joint drag moved the far ends: ' + JSON.stringify([a, b]));
+    const sel = await page.evaluate(() => window.EC.state.selection);
+    console.log('joint drag: j-s4-2 ' + JSON.stringify(corner) + ' -> ' + JSON.stringify(e2(a)) + ', selection ' + JSON.stringify(sel));
+  }
+
+  // No rebuild while a joint drag step changes nothing (all walls compared).
+  const still = await page.evaluate(() => {
+    const EC = window.EC;
+    const c = document.getElementById('view');
+    const j = EC.editor.jointScreenPositions().find((p) => p.id === 'j-s4-3');
+    const ev = (type, px, py) => c.dispatchEvent(new PointerEvent(type, {
+      pointerId: 31, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+      clientX: px, clientY: py, bubbles: true, cancelable: true
+    }));
+    const orig = EC.rebuild;
+    let n = 0;
+    EC.rebuild = function () { n++; return orig.apply(this, arguments); };
+    try {
+      const w0 = JSON.stringify(EC.state.layout.walls.find((w) => w.id === 's4-w3'));
+      ev('pointerdown', j.x, j.y);
+      ev('pointermove', j.x + 25, j.y);
+      ev('pointermove', j.x + 50, j.y);
+      const afterMove = n;
+      ev('pointermove', j.x + 50, j.y);
+      ev('pointermove', j.x + 50, j.y);
+      const same = n - afterMove;
+      ev('pointerup', j.x + 50, j.y);
+      return { afterMove, same, moved: JSON.stringify(EC.state.layout.walls.find((w) => w.id === 's4-w3')) !== w0 };
+    } finally {
+      EC.rebuild = orig;
+    }
+  });
+  if (!still.moved || still.afterMove < 1) problems.push('synthetic joint drag did not move s4-w3: ' + JSON.stringify(still));
+  if (still.same !== 0) problems.push('joint drag rebuilt ' + still.same + ' times without any change');
+
+  // ---- real drag of an endpoint onto another wall's endpoint links them ----
+  // Free wall f (stand s10) near s4; drag its end 2 next to s4 corner 1.
+  await setup([{ id: 's10-w1', standId: 's10', x1: 22.5, z1: 4.5, x2: 25.5, z2: 4.5 }]);
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]'); // reset view
+  cs = await screenOf(25.5, 5.5);
+  await page.mouse.move(cs.x, cs.y);
+  await page.mouse.wheel(0, -400);
+  await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(50);
+  await page.evaluate(() => window.EC.editor.select('s10-w1'));
+  const hp = await page.evaluate(() => window.EC.editor.handleScreenPositions());
+  const target = await screenOf(26.2 + 0.12, 6.7 + 0.1); // 0.16 m from the corner
+  if (!hp) problems.push('no handles for the selected free wall');
+  else {
+    await dragTo(hp.e2, target);
+    const f = await wall('s10-w1');
+    const w1 = await wall('s4-w1');
+    const members = await page.evaluate((j) => window.EC.editorCore.jointMembers(window.EC.state.layout, j).length, f.j2 || '');
+    const status = await page.evaluate(() => document.getElementById('wall-status').textContent);
+    if (!(f.j2 && f.j2 === w1.j1 && members === 3)) problems.push('dropping an endpoint near a corner did not join its joint: ' + JSON.stringify({ f, w1, members }));
+    if (!near(e2(f), { x: 26.2, z: 6.7 }, 1e-9)) problems.push('dropped endpoint did not snap onto the corner: ' + JSON.stringify(f));
+    if (!/Collegat/.test(status)) problems.push('no status after the automatic link: ' + JSON.stringify(status));
+    console.log('endpoint drop: s10-w1.e2 -> ' + JSON.stringify(e2(f)) + ' joint ' + f.j2 + ' (' + members + ' members), status "' + status + '"');
+  }
+
+  // ---- screenshot: joints (filled) and a hollow candidate ----
+  await setup([{ id: 's2-w9', standId: 's2', x1: 9.7, z1: 6.7, x2: 12.6, z2: 6.7 }]);
+  await page.evaluate(() => window.EC.editor.linkWalls('s2-w9', 1, 's1-w1', 2));
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]');
+  cs = await screenOf(11.2, 9.75);
+  await page.mouse.move(cs.x, cs.y);
+  await page.mouse.wheel(0, -400);
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(50);
+  const shot = await page.evaluate(() => ({ joints: window.EC.editor.jointScreenPositions().length, cands: window.EC.editor.candidateScreenPositions().length }));
+  if (shot.cands < 1) problems.push('screenshot scene has no hollow candidate marker');
+  await page.screenshot({ path: jointsPath });
+  console.log('joints (top view, ' + shot.joints + ' joints, ' + shot.cands + ' hollow candidate(s)): ' + jointsPath);
+
+  await page.click('#toolbar [data-tool="walls"]'); // tool off again
+  await setup([]);
   for (const p of problems) fail(p);
 }
 
@@ -1546,6 +1834,7 @@ async function main() {
       await checkNavigation(page);
       await checkEditor(page);
       await checkWallDragRulings(page);
+      await checkWallJoints(page);
       await checkBoards(page);
       await checkWarningsAndFiles(page);
       await checkGrayscaleAndWcDoors(page);

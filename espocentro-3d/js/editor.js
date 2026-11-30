@@ -10,7 +10,9 @@
  *   rotate(layout, id, deg, opts)         rotate about the wall centre (+deg
  *                                         turns +X towards +Z: clockwise in
  *                                         the top view); endpoints clamped.
- *   remove(layout, id)                    delete one wall.
+ *   remove(layout, id)                    delete one wall; its endpoints leave
+ *                                         their joints (a joint left with one
+ *                                         endpoint dissolves).
  *   add(layout, standId|null, x, z, opts) a 3 m wall along X centred on (x, z)
  *                                         (shifted inside the hall); standId
  *                                         null starts a new stand 's<max+1>'.
@@ -22,19 +24,49 @@
  *   endpoint 1 and carries endpoint 2 along by the same delta, so a wall that
  *   is off the grid keeps its off-grid endpoint 2 until it is stretched.
  *
+ *   Joints ("punti d'incontro", wall.j1 / wall.j2, see config.js): every
+ *   endpoint set by move / stretch / rotate carries ALL endpoints of its
+ *   joint to the same point (linked walls stretch to follow; joints are not
+ *   followed transitively). If any changed wall would be degenerate or
+ *   outside the hall the whole edit is rejected (null).
+ *   link(layout, idA, endA, idB, endB, opts)  join two endpoints at most
+ *       opts.tol (default LINK_TOL = 0.3 m) apart into one joint at endpoint
+ *       A's position (snapped with snapOn, clamped); existing joints on
+ *       either side merge (A's id wins, else B's, else a new 'j-<n>').
+ *       null: unknown id, bad end, same wall, too far, already one joint,
+ *       or a member wall would become degenerate.
+ *   autoLink(layout, id, tol = 0.3, opts) -> {layout, wallId, links}: links
+ *       each endpoint of the wall to every other wall endpoint within tol
+ *       (nearest first, rejected links skipped); links = number of link()
+ *       calls that succeeded (0: the layout is returned as given); null for
+ *       an unknown wall.
+ *   unlink(layout, id)  detaches both endpoints (nothing moves; joints left
+ *       with one endpoint dissolve); null when unknown or not linked.
+ *   jointMembers(layout, jointId) -> [{wallId, end}] in wall order.
+ *   joints(layout) -> [{id, x, z, members}] for joints with 2+ endpoints.
+ *   linkCandidates(layout, tol = 0.3) -> [{x, z}]: endpoints closer than tol
+ *       to an endpoint of another wall they share no joint with (deduped).
+ *
  * Browser part, EC.initEditor(canvas, toolbar) -> EC.editor (once only):
  *   EC.editor.moveWall(id, dx, dz), stretchWall(id, 1|2, x, z),
  *   rotateWall(id, deg), deleteWall(id), addWall(standId|null, x, z):
  *   apply the core edit to EC.state.layout with EC.state.snapOn, then
  *   EC.rebuild() and EC.refreshWarnings() (when defined). They return true,
  *   or false when the edit is rejected (the layout is left as it was).
+ *   linkWalls(idA, endA, idB, endB), unlinkWall(id) -> boolean and
+ *   autoLinkWall(id, tol = 0.3) -> number of links made (0: nothing changed).
  *   Also: select(id|null), isActive(), setActive(bool), pickAt(clientX,
  *   clientY) -> {wallId, via:'raycast'|'near'}|null, handleScreenPositions()
- *   -> {e1, e2, rotate} in client px | null, lastAddedId.
+ *   -> {e1, e2, rotate} in client px | null, jointScreenPositions() ->
+ *   [{id, x, y, members}] and candidateScreenPositions() -> [{x, y}] (client
+ *   px; [] while the tool is off or not in top view), lastAddedId.
  *   EC.state.selection is {type:'wall', id} or null.
  *   UI: toolbar button [data-tool="walls"] "Pareti", shown only in top view,
  *   toggles the tool; #editor-panel holds "Aggiungi parete" (#add-wall), a
- *   "Snap" checkbox (#snap-toggle), rotate and delete buttons. With the tool
+ *   "Snap" checkbox (#snap-toggle), rotate and delete buttons, "Collega"
+ *   (#link-wall: autoLinkWall of the selected wall) and "Scollega"
+ *   (#unlink-wall), and the status line #wall-status (textContent only).
+ *   With the tool
  *   on, in top view: a click picks a wall (raycast of the active camera
  *   against stand wall meshes only - lanterns and rods are ignored - falling
  *   back to the nearest wall within a few pixels), dragging its body moves
@@ -43,6 +75,16 @@
  *   deletes (both ignored while a wall is being dragged). A drag step that
  *   leaves the wall's coordinates unchanged commits and rebuilds nothing.
  *   A press on empty floor clears the selection and pans as usual.
+ *   Joint nodes (dark squares in a white border, bigger than the endpoint
+ *   handles) and hollow squares around link candidates are always shown
+ *   while the tool is on in top view, in their own group 'jointOverlay'
+ *   (markers recreated when EC.state.layout is replaced; geometries and
+ *   materials shared). A press on a joint node (when no handle of the
+ *   selected wall is under the pointer) drags the whole joint. Dropping a
+ *   dragged endpoint or joint within 0.3 m of an endpoint of another wall
+ *   it is not joined to snaps it exactly onto that endpoint and links them
+ *   (the status line says so). Drag steps compare every wall, so a step
+ *   that changes nothing (also through a joint) commits nothing.
  *   Pointer events are taken in the window capture phase, so while a wall is
  *   dragged walk.js never sees them and the view does not pan; mouse, pen and
  *   touch all work. Highlight and handles live in their own scene group (not
@@ -56,6 +98,7 @@
 
   var ADD_LEN = 3; // m, "Aggiungi parete"
   var KEY_ROT = 15; // degrees, R key / rotate button / rotate handle step
+  var LINK_TOL = 0.3; // m: endpoints this close can be joined ("Collega", drop)
 
   function deps() {
     if (typeof module !== 'undefined') {
@@ -103,12 +146,82 @@
     return -1;
   }
 
-  // New layout with walls[i] replaced by w, or null if w is not acceptable.
-  function withWall(layout, i, w, c) {
-    if (!fin(w.x1, w.z1, w.x2, w.z2) || c.d.isDegenerate(w)) return null;
+  // ---- joints ---------------------------------------------------------
+  // A joint ("punto d'incontro") is every wall endpoint whose j1 / j2 holds
+  // the same id; its endpoints always coincide.
+  function isJid(j) {
+    return typeof j === 'string' && j !== '';
+  }
+  function okEnd(e) {
+    return e === 1 || e === 2;
+  }
+  function without(w, key) {
+    var o = Object.assign({}, w);
+    delete o[key];
+    return o;
+  }
+
+  function jointMembers(layout, jid) {
+    var out = [];
+    if (!layout || !Array.isArray(layout.walls) || !isJid(jid)) return out;
+    layout.walls.forEach(function (w) {
+      if (w.j1 === jid) out.push({ wallId: w.id, end: 1 });
+      if (w.j2 === jid) out.push({ wallId: w.id, end: 2 });
+    });
+    return out;
+  }
+
+  // Removes the given joint ids from walls (an array of walls, replaced
+  // in place by copies) when only one endpoint is left in them.
+  function dissolveSingles(walls, jids) {
+    jids.forEach(function (jid) {
+      if (!isJid(jid)) return;
+      var left = [];
+      walls.forEach(function (w, k) {
+        if (w.j1 === jid) left.push([k, 'j1']);
+        if (w.j2 === jid) left.push([k, 'j2']);
+      });
+      if (left.length === 1) walls[left[0][0]] = without(walls[left[0][0]], left[0][1]);
+    });
+  }
+
+  function inHall(w, hall) {
+    var e = 1e-9;
+    return w.x1 >= -e && w.x2 >= -e && w.z1 >= -e && w.z2 >= -e &&
+      w.x1 <= hall.length + e && w.x2 <= hall.length + e && w.z1 <= hall.width + e && w.z2 <= hall.width + e;
+  }
+
+  // Sets wall endpoints (moves = [{i, end, x, z}]) and carries each one to
+  // every endpoint of its joint. Returns the new layout, or null when a
+  // changed wall would be non-finite, degenerate or outside the hall: the
+  // whole edit is then rejected.
+  function propagate(layout, moves, c) {
     var walls = layout.walls.slice();
-    walls[i] = w;
-    return { layout: Object.assign({}, layout, { walls: walls }), wallId: w.id };
+    var changed = Object.create(null);
+    function setEnd(k, end, x, z) {
+      if (!changed[k]) walls[k] = Object.assign({}, walls[k]);
+      changed[k] = true;
+      walls[k]['x' + end] = x;
+      walls[k]['z' + end] = z;
+    }
+    moves.forEach(function (m) {
+      var jid = walls[m.i]['j' + m.end];
+      if (!isJid(jid)) { setEnd(m.i, m.end, m.x, m.z); return; }
+      walls.forEach(function (o, k) {
+        if (o.j1 === jid) setEnd(k, 1, m.x, m.z);
+        if (o.j2 === jid) setEnd(k, 2, m.x, m.z);
+      });
+    });
+    for (var k in changed) {
+      var w = walls[k];
+      if (!fin(w.x1, w.z1, w.x2, w.z2) || c.d.isDegenerate(w) || !inHall(w, c.hall)) return null;
+    }
+    return Object.assign({}, layout, { walls: walls });
+  }
+
+  function edited(layout, i, moves, c) {
+    var next = propagate(layout, moves, c);
+    return next ? { layout: next, wallId: layout.walls[i].id } : null;
   }
 
   function move(layout, id, dx, dz, opts) {
@@ -125,18 +238,18 @@
     // Snap the moved first endpoint, then carry the second along (shape kept).
     var tx = clamp(c.s(w.x1 + clamp(dx, -minX, L - maxX)) - w.x1, -minX, L - maxX);
     var tz = clamp(c.s(w.z1 + clamp(dz, -minZ, W - maxZ)) - w.z1, -minZ, W - maxZ);
-    return withWall(layout, i, Object.assign({}, w, {
-      x1: clean(w.x1 + tx), z1: clean(w.z1 + tz), x2: clean(w.x2 + tx), z2: clean(w.z2 + tz)
-    }), c);
+    return edited(layout, i, [
+      { i: i, end: 1, x: clean(w.x1 + tx), z: clean(w.z1 + tz) },
+      { i: i, end: 2, x: clean(w.x2 + tx), z: clean(w.z2 + tz) }
+    ], c);
   }
 
   function stretch(layout, id, ep, x, z, opts) {
     var i = indexOf(layout, id);
-    if (i < 0 || (ep !== 1 && ep !== 2) || !fin(x, z)) return null;
+    if (i < 0 || !okEnd(ep) || !fin(x, z)) return null;
     var c = ctx(opts);
     var p = c.pt(x, z);
-    var patch = ep === 1 ? { x1: p.x, z1: p.z } : { x2: p.x, z2: p.z };
-    return withWall(layout, i, Object.assign({}, layout.walls[i], patch), c);
+    return edited(layout, i, [{ i: i, end: ep, x: p.x, z: p.z }], c);
   }
 
   function rotate(layout, id, deg, opts) {
@@ -156,15 +269,148 @@
     }
     var p1 = turn(w.x1, w.z1);
     var p2 = turn(w.x2, w.z2);
-    return withWall(layout, i, Object.assign({}, w, { x1: p1.x, z1: p1.z, x2: p2.x, z2: p2.z }), c);
+    return edited(layout, i, [{ i: i, end: 1, x: p1.x, z: p1.z }, { i: i, end: 2, x: p2.x, z: p2.z }], c);
   }
 
   function remove(layout, id) {
     var i = indexOf(layout, id);
     if (i < 0) return null;
+    var gone = layout.walls[i];
     var walls = layout.walls.slice();
     walls.splice(i, 1);
+    dissolveSingles(walls, [gone.j1, gone.j2]);
     return { layout: Object.assign({}, layout, { walls: walls }), wallId: id };
+  }
+
+  function newJointId(layout) {
+    var used = Object.create(null);
+    layout.walls.forEach(function (w) {
+      if (isJid(w.j1)) used[w.j1] = true;
+      if (isJid(w.j2)) used[w.j2] = true;
+    });
+    var n = maxSuffix(Object.keys(used), /^j-(\d+)$/) + 1;
+    while (used['j-' + n]) n++;
+    return 'j-' + n;
+  }
+
+  // Joins endpoint endA of wall idA and endpoint endB of wall idB (at most
+  // opts.tol, default LINK_TOL, apart) into one joint at endpoint A's
+  // position (snapped and clamped). Joints already on either side merge.
+  function link(layout, idA, endA, idB, endB, opts) {
+    var ia = indexOf(layout, idA);
+    var ib = indexOf(layout, idB);
+    if (ia < 0 || ib < 0 || ia === ib || !okEnd(endA) || !okEnd(endB)) return null;
+    var o = opts || {};
+    var tol = fin(o.tol) && o.tol > 0 ? o.tol : LINK_TOL;
+    var wa = layout.walls[ia];
+    var wb = layout.walls[ib];
+    var ax = wa['x' + endA];
+    var az = wa['z' + endA];
+    if (Math.hypot(ax - wb['x' + endB], az - wb['z' + endB]) > tol + 1e-9) return null;
+    var ja = wa['j' + endA];
+    var jb = wb['j' + endB];
+    if (isJid(ja) && ja === jb) return null; // already one joint
+    var jid = isJid(ja) ? ja : isJid(jb) ? jb : newJointId(layout);
+    var walls = layout.walls.map(function (w, k) {
+      var o2 = null;
+      [1, 2].forEach(function (end) {
+        var j = w['j' + end];
+        var hit = (k === ia && end === endA) || (k === ib && end === endB) || (isJid(j) && (j === ja || j === jb));
+        if (hit && j !== jid) {
+          o2 = o2 || Object.assign({}, w);
+          o2['j' + end] = jid;
+        }
+      });
+      return o2 || w;
+    });
+    var c = ctx(opts);
+    var p = c.pt(ax, az);
+    return edited(Object.assign({}, layout, { walls: walls }), ia, [{ i: ia, end: endA, x: p.x, z: p.z }], c);
+  }
+
+  // Links each endpoint of wall id to every other wall endpoint within tol
+  // (nearest first; links that would be rejected are skipped).
+  // -> {layout, wallId, links} (links 0: the layout is returned as given), or
+  // null for an unknown wall.
+  function autoLink(layout, id, tol, opts) {
+    if (indexOf(layout, id) < 0) return null;
+    var t = fin(tol) && tol > 0 ? tol : LINK_TOL;
+    var o = Object.assign({}, opts || {}, { tol: t });
+    var cur = layout;
+    var links = 0;
+    [1, 2].forEach(function (end) {
+      var me = cur.walls[indexOf(cur, id)];
+      var cands = [];
+      cur.walls.forEach(function (w) {
+        if (w.id === id) return;
+        [1, 2].forEach(function (e) {
+          var d = Math.hypot(w['x' + e] - me['x' + end], w['z' + e] - me['z' + end]);
+          if (d <= t + 1e-9) cands.push({ id: w.id, end: e, d: d });
+        });
+      });
+      cands.sort(function (a, b) { return a.d - b.d; });
+      cands.forEach(function (cd) {
+        var r = link(cur, id, end, cd.id, cd.end, o);
+        if (r) { cur = r.layout; links++; }
+      });
+    });
+    return { layout: cur, wallId: id, links: links };
+  }
+
+  // Detaches both endpoints of wall id; joints left with one endpoint
+  // dissolve. Nothing moves. null when the wall is unknown or not linked.
+  function unlink(layout, id) {
+    var i = indexOf(layout, id);
+    if (i < 0) return null;
+    var w = layout.walls[i];
+    if (!isJid(w.j1) && !isJid(w.j2)) return null;
+    var walls = layout.walls.slice();
+    walls[i] = without(without(w, 'j1'), 'j2');
+    dissolveSingles(walls, [w.j1, w.j2]);
+    return { layout: Object.assign({}, layout, { walls: walls }), wallId: id };
+  }
+
+  // Every joint with 2+ endpoints: [{id, x, z, members}] (x, z of its first
+  // endpoint in wall order; members coincide).
+  function joints(layout) {
+    var out = [];
+    var at = Object.create(null);
+    if (!layout || !Array.isArray(layout.walls)) return out;
+    layout.walls.forEach(function (w) {
+      [1, 2].forEach(function (end) {
+        var jid = w['j' + end];
+        if (!isJid(jid)) return;
+        if (!at[jid]) { at[jid] = { id: jid, x: w['x' + end], z: w['z' + end], members: 0 }; out.push(at[jid]); }
+        at[jid].members++;
+      });
+    });
+    return out.filter(function (j) { return j.members >= 2; });
+  }
+
+  // Endpoints that could be linked: closer than tol (default LINK_TOL) to an
+  // endpoint of another wall with which they share no joint. Points are
+  // deduplicated (endpoints that coincide give one point): [{x, z}].
+  function linkCandidates(layout, tol) {
+    var t = fin(tol) && tol > 0 ? tol : LINK_TOL;
+    var ends = [];
+    if (!layout || !Array.isArray(layout.walls)) return [];
+    layout.walls.forEach(function (w, k) {
+      ends.push({ k: k, x: w.x1, z: w.z1, j: w.j1 }, { k: k, x: w.x2, z: w.z2, j: w.j2 });
+    });
+    var out = [];
+    function addPt(e) {
+      for (var i = 0; i < out.length; i++) if (Math.abs(out[i].x - e.x) < 1e-6 && Math.abs(out[i].z - e.z) < 1e-6) return;
+      out.push({ x: e.x, z: e.z });
+    }
+    for (var a = 0; a < ends.length; a++) {
+      for (var b = a + 1; b < ends.length; b++) {
+        var p = ends[a];
+        var q = ends[b];
+        if (p.k === q.k || (isJid(p.j) && p.j === q.j)) continue;
+        if (Math.hypot(p.x - q.x, p.z - q.z) < t) { addPt(p); addPt(q); }
+      }
+    }
+    return out;
   }
 
   function maxSuffix(ids, re) {
@@ -196,7 +442,11 @@
     return { layout: Object.assign({}, layout, { walls: layout.walls.concat([w]) }), wallId: w.id };
   }
 
-  var core = { move: move, stretch: stretch, rotate: rotate, remove: remove, add: add };
+  var core = {
+    move: move, stretch: stretch, rotate: rotate, remove: remove, add: add,
+    link: link, autoLink: autoLink, unlink: unlink, jointMembers: jointMembers,
+    joints: joints, linkCandidates: linkCandidates, LINK_TOL: LINK_TOL
+  };
   // Overlay colours (hex): neutral greys, so only the boards carry colour.
   var OVERLAY_COLORS = {
     highlight: 0x262626, // dark band over the white panels and the grey floor
@@ -204,7 +454,10 @@
     endpoint: 0xffffff,
     endpointRing: 0x1e1e1e,
     rotate: 0x1e1e1e,
-    rotateRing: 0xffffff
+    rotateRing: 0xffffff,
+    joint: 0x2e2e2e, // joint node (meeting point): filled dark square...
+    jointRing: 0xffffff, // ...in a white border, bigger than an endpoint handle
+    candidate: 0x262626 // hollow square: endpoints that touch but are not linked
   };
 
   var API = { editorCore: core, OVERLAY_COLORS: OVERLAY_COLORS };
@@ -223,6 +476,9 @@
   var PICK_TOL_PX = 8; // nearest-wall fallback tolerance
   var ROT_OFFSET_PX = 34; // rotate handle distance from the wall centre
   var DRAG_START_PX = 3; // movement before a press becomes a drag
+  var JOINT_R_PX = 13; // joint node size (endpoint handles use HANDLE_R_PX)
+  var JOINT_HIT_PX = 15; // grab radius around a joint node
+  var CAND_R_PX = 18; // hollow candidate square: drawn around a joint node too
 
   function initEditor(canvas, toolbar) {
     var EC = window.EC;
@@ -232,7 +488,7 @@
     var C = EC.CONFIG;
 
     var active = false;
-    var drag = null; // {pointerId, kind:'move'|'e1'|'e2'|'rotate', id, startLayout, start:{x,z}, sx, sy, moved, angle0}
+    var drag = null; // {pointerId, kind:'move'|'e1'|'e2'|'rotate', id, startLayout, start:{x,z}, sx, sy, moved, angle0, joint}
 
     // ---- UI -------------------------------------------------------------
     var btnTool = toolbar && toolbar.querySelector('[data-tool="walls"]');
@@ -241,6 +497,9 @@
     var btnRot = document.getElementById('rotate-wall');
     var btnDel = document.getElementById('delete-wall');
     var snapBox = document.getElementById('snap-toggle');
+    var btnLink = document.getElementById('link-wall');
+    var btnUnlink = document.getElementById('unlink-wall');
+    var wallStatus = document.getElementById('wall-status');
 
     function inTop() {
       return EC.mode === 'top';
@@ -262,10 +521,15 @@
       var has = !!selectedWall();
       if (btnRot) btnRot.disabled = !has;
       if (btnDel) btnDel.disabled = !has;
+      if (btnLink) btnLink.disabled = !has;
+      if (btnUnlink) btnUnlink.disabled = !has;
       if (snapBox) snapBox.checked = !!EC.state.snapOn;
     }
     function render() {
       if (typeof api.render === 'function') api.render();
+    }
+    function say(text) {
+      if (wallStatus) wallStatus.textContent = text || '';
     }
 
     // ---- overlay (highlight + handles), visual only ---------------------
@@ -304,6 +568,64 @@
     overlay.traverse(function (o) { o.userData.kind = o.userData.kind || 'editorOverlay'; });
     api.scene.add(overlay);
 
+    // Joint nodes and hollow link candidates: their own group, shown with the
+    // Pareti tool in top view (with or without a selection). The markers are
+    // recreated whenever EC.state.layout is replaced; they share the
+    // geometries and materials below, so a refresh only drops meshes.
+    var jointGroup = new THREE.Group();
+    jointGroup.name = 'jointOverlay';
+    jointGroup.userData.kind = 'jointOverlay';
+    jointGroup.visible = false;
+    api.scene.add(jointGroup);
+    var jointOuterMat = overlayMat(OVERLAY_COLORS.jointRing, 1);
+    var jointInnerMat = overlayMat(OVERLAY_COLORS.joint, 1);
+    var candMat = overlayMat(OVERLAY_COLORS.candidate, 1);
+    var jointLayout = null;
+    function refreshJointMarkers(layout) {
+      jointGroup.clear();
+      core.joints(layout).forEach(function (j) {
+        var g = new THREE.Group();
+        var outer = new THREE.Mesh(square, jointOuterMat);
+        var inner = new THREE.Mesh(square, jointInnerMat);
+        inner.scale.set(0.72, 1, 0.72);
+        inner.position.y = 0.01;
+        outer.renderOrder = 8;
+        inner.renderOrder = 9;
+        g.add(outer, inner);
+        g.position.set(j.x, 0, j.z);
+        g.userData = { kind: 'jointOverlay', marker: 'joint', jointId: j.id, members: j.members };
+        jointGroup.add(g);
+      });
+      core.linkCandidates(layout).forEach(function (p) {
+        // Hollow square: four bars around an empty centre.
+        var g = new THREE.Group();
+        [[0, -0.75, 1.7, 0.2], [0, 0.75, 1.7, 0.2], [-0.75, 0, 0.2, 1.7], [0.75, 0, 0.2, 1.7]].forEach(function (b) {
+          var bar = new THREE.Mesh(box, candMat);
+          bar.position.set(b[0], 0, b[1]);
+          bar.scale.set(b[2], 1, b[3]);
+          bar.renderOrder = 7; // under the joint nodes it may surround
+          g.add(bar);
+        });
+        g.position.set(p.x, 0, p.z);
+        g.userData = { kind: 'jointOverlay', marker: 'candidate' };
+        jointGroup.add(g);
+      });
+      jointGroup.traverse(function (o) { o.userData.kind = o.userData.kind || 'jointOverlay'; });
+      jointLayout = layout;
+    }
+    function layoutJointMarkers(ppm) {
+      if (jointLayout !== EC.state.layout) refreshJointMarkers(EC.state.layout);
+      var y = C.wallHeight + 0.9; // under the selection handles (y + 1)
+      var r = JOINT_R_PX / ppm;
+      var rc = CAND_R_PX / ppm;
+      jointGroup.children.forEach(function (g) {
+        var k = g.userData.marker === 'joint' ? r : rc;
+        g.position.y = y;
+        g.scale.set(k, 0.01, k);
+      });
+      jointGroup.updateMatrixWorld(true);
+    }
+
     function pxPerM(cam) {
       cam = cam || EC.getActiveCamera();
       var w = canvas.clientWidth || window.innerWidth;
@@ -329,6 +651,8 @@
       if (typeof prevBefore === 'function') prevBefore.apply(this, arguments);
       var w = selectedWall();
       var ppm = camera && camera.isOrthographicCamera ? pxPerM(camera) : 0;
+      jointGroup.visible = !!(active && inTop() && ppm > 0);
+      if (jointGroup.visible) layoutJointMarkers(ppm);
       overlay.visible = !!(active && inTop() && w && ppm > 0);
       if (!overlay.visible) return;
       var y = C.wallHeight + 1; // above the lanterns; depthTest is off anyway
@@ -357,6 +681,7 @@
     }
     function commit(res) {
       if (!res) return false;
+      say(''); // callers that report something do it after the commit
       EC.state.layout = res.layout;
       EC.rebuild();
       if (typeof EC.refreshWarnings === 'function') EC.refreshWarnings();
@@ -383,12 +708,20 @@
         if (res) editor.lastAddedId = res.wallId;
         return commit(res);
       },
+      linkWalls: function (idA, endA, idB, endB) { return commit(core.link(EC.state.layout, idA, endA, idB, endB, opts())); },
+      unlinkWall: function (id) { return commit(core.unlink(EC.state.layout, id)); },
+      autoLinkWall: function (id, tol) {
+        var res = core.autoLink(EC.state.layout, id, tol === undefined ? core.LINK_TOL : tol, opts());
+        if (!res || !res.links) return 0;
+        commit(res);
+        return res.links;
+      },
       lastAddedId: null,
       select: select,
       isActive: function () { return active; },
       setActive: function (on) {
         active = !!on;
-        if (!active) { cancelDrag(); EC.state.selection = null; }
+        if (!active) { cancelDrag(); EC.state.selection = null; say(''); }
         syncUi();
         render();
         return active;
@@ -401,6 +734,21 @@
         if (!w || !active || !inTop() || !ppm) return null;
         var hw = handleWorld(w, ppm);
         return { e1: toClient(hw.e1, cam), e2: toClient(hw.e2, cam), rotate: toClient(hw.rotate, cam) };
+      },
+      // Client px of every joint node [{id, x, y, members}] and of every hollow
+      // candidate marker [{x, y}]; [] while the tool is off or not in top view.
+      jointScreenPositions: function () {
+        var cam = EC.getActiveCamera();
+        if (!active || !inTop() || !pxPerM(cam)) return [];
+        return core.joints(EC.state.layout).map(function (j) {
+          var p = toClient(j, cam);
+          return { id: j.id, x: p.x, y: p.y, members: j.members };
+        });
+      },
+      candidateScreenPositions: function () {
+        var cam = EC.getActiveCamera();
+        if (!active || !inTop() || !pxPerM(cam)) return [];
+        return core.linkCandidates(EC.state.layout).map(function (p) { return toClient(p, cam); });
       }
     };
 
@@ -450,6 +798,18 @@
       });
       return best && best.kind;
     }
+    // Nearest joint node within JOINT_HIT_PX: {id, wallId, end} of its first
+    // endpoint (dragging that endpoint moves the whole joint), or null.
+    function jointAt(clientX, clientY) {
+      var best = null;
+      editor.jointScreenPositions().forEach(function (j) {
+        var d = Math.hypot(j.x - clientX, j.y - clientY);
+        if (d <= JOINT_HIT_PX && (!best || d < best.d)) best = { d: d, id: j.id };
+      });
+      if (!best) return null;
+      var m = core.jointMembers(EC.state.layout, best.id)[0];
+      return m ? { id: best.id, wallId: m.wallId, end: m.end } : null;
+    }
 
     // ---- pointer input (window capture: runs before walk.js) ------------
     function cancelDrag() {
@@ -462,8 +822,47 @@
       var i = indexOf(layout, id);
       return i < 0 ? null : layout.walls[i];
     }
-    function sameWall(a, b) {
-      return !!a && !!b && a.x1 === b.x1 && a.z1 === b.z1 && a.x2 === b.x2 && a.z2 === b.z2;
+    // Same coordinates and joints for EVERY wall: a drag step that changes
+    // nothing (the wall itself nor any wall pulled through a joint) is skipped.
+    function sameWalls(la, lb) {
+      if (!la || !lb || la.walls.length !== lb.walls.length) return false;
+      for (var i = 0; i < la.walls.length; i++) {
+        var a = la.walls[i];
+        var b = lb.walls[i];
+        if (a === b) continue;
+        if (a.id !== b.id || a.x1 !== b.x1 || a.z1 !== b.z1 || a.x2 !== b.x2 || a.z2 !== b.z2 || a.j1 !== b.j1 || a.j2 !== b.j2) return false;
+      }
+      return true;
+    }
+    // After an endpoint (or joint) drag: when the dropped endpoint lies within
+    // LINK_TOL of an endpoint of another wall it is not joined to yet, snap it
+    // onto that endpoint (exactly, the target does not move) and link them.
+    function dropLink(id, end) {
+      var layout = EC.state.layout;
+      var w = wallIn(layout, id);
+      if (!w) return;
+      var jid = w['j' + end];
+      var px = w['x' + end];
+      var pz = w['z' + end];
+      var cands = [];
+      layout.walls.forEach(function (o) {
+        if (o.id === id) return;
+        [1, 2].forEach(function (e) {
+          if (jid && o['j' + e] === jid) return;
+          var d = Math.hypot(o['x' + e] - px, o['z' + e] - pz);
+          if (d <= core.LINK_TOL + 1e-9) cands.push({ id: o.id, end: e, d: d });
+        });
+      });
+      cands.sort(function (a, b) { return a.d - b.d; });
+      for (var i = 0; i < cands.length; i++) {
+        var res = core.link(layout, cands[i].id, cands[i].end, id, end, { snapOn: false });
+        if (res && commit(res)) {
+          var j = wallIn(EC.state.layout, id)['j' + end];
+          var n = core.jointMembers(EC.state.layout, j).length;
+          say('Collegato a ' + cands[i].id + ": punto d'incontro di " + n + ' estremità');
+          return;
+        }
+      }
     }
     function swallow(e) {
       e.stopPropagation();
@@ -476,6 +875,12 @@
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       var kind = handleAt(e.clientX, e.clientY);
       var w = kind ? selectedWall() : null;
+      var joint = null;
+      if (!kind && (joint = jointAt(e.clientX, e.clientY))) {
+        // A joint node: drag its first endpoint, the joint follows.
+        w = wallIn(EC.state.layout, joint.wallId);
+        kind = joint.end === 1 ? 'e1' : 'e2';
+      }
       if (!kind) {
         var pick = pickAt(e.clientX, e.clientY);
         if (!pick) { // empty floor: deselect and let walk.js pan
@@ -490,11 +895,12 @@
       if (!w || !start) return;
       drag = {
         pointerId: e.pointerId, kind: kind, id: w.id, startLayout: EC.state.layout, start: start,
-        wall: Object.assign({}, w), sx: e.clientX, sy: e.clientY, moved: false,
+        wall: Object.assign({}, w), sx: e.clientX, sy: e.clientY, moved: false, joint: joint ? joint.id : null,
         angle0: Math.atan2(start.z - (w.z1 + w.z2) / 2, start.x - (w.x1 + w.x2) / 2)
       };
       try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
       canvas.style.cursor = kind === 'move' ? 'move' : 'crosshair';
+      say('');
       swallow(e);
     }, true);
 
@@ -502,7 +908,8 @@
       if (!drag) {
         // Hover feedback only.
         if (e.target === canvas && active && inTop() && e.buttons === 0) {
-          var over = handleAt(e.clientX, e.clientY) || (pickAt(e.clientX, e.clientY) ? 'move' : null);
+          var over = handleAt(e.clientX, e.clientY) || (jointAt(e.clientX, e.clientY) ? 'joint' : null) ||
+            (pickAt(e.clientX, e.clientY) ? 'move' : null);
           canvas.style.cursor = over === 'move' ? 'move' : over ? 'crosshair' : 'grab';
         }
         return;
@@ -529,14 +936,17 @@
         if (o.snapOn) deg = Math.round(deg / KEY_ROT) * KEY_ROT;
         res = deg % 360 === 0 ? { layout: drag.startLayout } : core.rotate(drag.startLayout, drag.id, deg, o);
       }
-      // A rejected (degenerate) step keeps the last valid layout; a step that
-      // leaves the wall where it already is commits (and rebuilds) nothing.
-      if (res && !sameWall(wallIn(res.layout, drag.id), wallIn(EC.state.layout, drag.id))) commit(res);
+      // A rejected step (degenerate, or a linked wall would collapse or leave
+      // the hall) keeps the last valid layout; a step that leaves every wall
+      // where it already is commits (and rebuilds) nothing.
+      if (res && !sameWalls(res.layout, EC.state.layout)) commit(res);
     }, true);
 
     function pointerEnd(e) {
       if (!drag || e.pointerId !== drag.pointerId) return;
+      var d = drag;
       cancelDrag();
+      if (e.type === 'pointerup' && d.moved && (d.kind === 'e1' || d.kind === 'e2')) dropLink(d.id, d.kind === 'e1' ? 1 : 2);
       canvas.style.cursor = 'grab';
       e.stopPropagation();
     }
@@ -582,6 +992,17 @@
     if (btnDel) btnDel.addEventListener('click', function () {
       var w = selectedWall();
       if (w) editor.deleteWall(w.id);
+    });
+    if (btnLink) btnLink.addEventListener('click', function () {
+      var w = selectedWall();
+      if (!w) return;
+      var n = editor.autoLinkWall(w.id);
+      say(n === 1 ? 'Collegato 1 punto' : n > 1 ? 'Collegati ' + n + ' punti' : 'Nessun muro vicino da collegare');
+    });
+    if (btnUnlink) btnUnlink.addEventListener('click', function () {
+      var w = selectedWall();
+      if (!w) return;
+      say(editor.unlinkWall(w.id) ? 'Parete scollegata' : 'La parete non è collegata');
     });
     if (snapBox) snapBox.addEventListener('change', function () { EC.state.snapOn = !!snapBox.checked; });
 

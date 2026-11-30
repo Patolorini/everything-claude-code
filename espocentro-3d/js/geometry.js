@@ -7,7 +7,9 @@
  * - Warning = {kind:'gap'|'exit', x, z, value}:
  *   'gap'  two walls of DIFFERENT stands closer than minGap (segment-to-segment);
  *          (x, z) is the midpoint of the two closest points, value the distance
- *          rounded to 2 decimals. Reported once per wall pair.
+ *          rounded to 2 decimals. Reported once per wall pair. Two walls
+ *          that share a joint (wall.j1 / j2, a meeting point) are connected,
+ *          not a narrow passage: never reported.
  *   'exit' a wall segment comes closer than minGap to an exit opening
  *          (exit.x +/- width/2 at z = exit.z), crossing it or standing in
  *          front of it; (x, z) is the exit centre, value the opening width.
@@ -163,6 +165,14 @@
     return Math.round(v * 100) / 100;
   }
 
+  // True when the two walls have an endpoint in the same joint (j1 / j2).
+  function shareJoint(a, b) {
+    var ja = [a.j1, a.j2];
+    return [b.j1, b.j2].some(function (j) {
+      return typeof j === 'string' && j !== '' && ja.indexOf(j) !== -1;
+    });
+  }
+
   function clearanceWarnings(walls, exits, minGap) {
     var gap = minGap === undefined ? config().minGap : minGap;
     var out = [];
@@ -180,7 +190,7 @@
     });
     for (var i = 0; i < walls.length; i++) {
       for (var j = i + 1; j < walls.length; j++) {
-        if (walls[i].standId === walls[j].standId) continue;
+        if (walls[i].standId === walls[j].standId || shareJoint(walls[i], walls[j])) continue;
         var a = ends(walls[i]);
         var b = ends(walls[j]);
         var c = segmentClosest(a[0], a[1], b[0], b[1]);

@@ -13,10 +13,15 @@
  *   wall is dropped), wall standId not a string, board standId not a string
  *   or null, kind not 'main'|'stand', numbers that are not finite (no
  *   coercion: "1" is rejected; 1e999 parses to Infinity and is rejected),
- *   board w/d/h <= 0. Any rejection rejects the whole document.
+ *   board w/d/h <= 0, wall j1 / j2 present but not a non-empty string.
+ *   Any rejection rejects the whole document.
  *   Normalises: unknown fields are stripped; wall endpoints and board centres
  *   are clamped to the hall (margin 0); walls that are degenerate after
- *   clamping are dropped. Returns fresh objects; the input is never mutated.
+ *   clamping are dropped. Joints (wall j1 / j2, see config.js) are kept
+ *   when their 2+ endpoints coincide within 0.05 m (they are then made
+ *   exact); a joint with one endpoint, with both ends of one wall or with
+ *   endpoints farther apart is dropped silently (fields removed). Returns
+ *   fresh objects; the input is never mutated.
  * - saveLocal(layout, storage) -> {ok:true} | {ok:false, error}: validates
  *   first (an invalid layout writes nothing), then stores the normalised
  *   layout with storage.setItem(STORAGE_KEY).
@@ -34,6 +39,8 @@
   var VERSION = 1;
   var WALL_NUMS = ['x1', 'z1', 'x2', 'z2'];
   var BOARD_NUMS = ['x', 'z', 'rot', 'w', 'd', 'h'];
+  var JOINT_KEYS = ['j1', 'j2'];
+  var JOINT_TOL = 0.05; // m: endpoints of one joint must coincide within this
 
   // Resolved at call time so browser script order cannot leave them undefined.
   function deps() {
@@ -57,8 +64,12 @@
     return typeof v === 'number' && Number.isFinite(v);
   }
 
+  // Joint fields are copied only when present: no "j1: undefined" keys.
   function pickWall(w) {
-    return { id: w.id, standId: w.standId, x1: w.x1, z1: w.z1, x2: w.x2, z2: w.z2 };
+    var out = { id: w.id, standId: w.standId, x1: w.x1, z1: w.z1, x2: w.x2, z2: w.z2 };
+    if (w.j1 !== undefined) out.j1 = w.j1;
+    if (w.j2 !== undefined) out.j2 = w.j2;
+    return out;
   }
 
   function pickBoard(b) {
@@ -87,6 +98,10 @@
     if (seen[w.id]) return 'duplicate wall id "' + w.id + '"';
     seen[w.id] = true;
     if (typeof w.standId !== 'string') return where + '.standId must be a string';
+    for (var k = 0; k < JOINT_KEYS.length; k++) {
+      var j = JOINT_KEYS[k];
+      if (Object.prototype.hasOwnProperty.call(w, j) && !isId(w[j])) return where + '.' + j + ' must be a non-empty string';
+    }
     return checkNumbers(w, WALL_NUMS, where);
   }
 
@@ -101,6 +116,61 @@
     if (err) return err;
     if (!(b.w > 0 && b.d > 0 && b.h > 0)) return where + ' w, d and h must be greater than 0';
     return null;
+  }
+
+  // Joints of the kept walls (walls are fresh objects, mutated in place):
+  // a joint with fewer than 2 endpoints, with both ends of one wall, or with
+  // endpoints more than JOINT_TOL apart is dropped (the fields are removed,
+  // no error). A kept joint is made exact: every member goes to the first
+  // member's point; if that would make a wall degenerate the joint is dropped.
+  function normaliseJoints(walls, d) {
+    var groups = Object.create(null);
+    var order = [];
+    walls.forEach(function (w) {
+      [1, 2].forEach(function (end) {
+        var id = w['j' + end];
+        if (id === undefined) return;
+        if (!groups[id]) { groups[id] = []; order.push(id); }
+        groups[id].push({ w: w, end: end });
+      });
+    });
+    order.forEach(function (id) {
+      var ms = groups[id];
+      var ok = ms.length >= 2;
+      var seen = [];
+      ms.forEach(function (m) {
+        if (seen.indexOf(m.w) !== -1) ok = false;
+        seen.push(m.w);
+      });
+      var p0 = endPoint(ms[0]);
+      for (var i = 0; ok && i < ms.length; i++) {
+        for (var k = i + 1; k < ms.length; k++) {
+          var a = endPoint(ms[i]);
+          var b = endPoint(ms[k]);
+          if (Math.hypot(a.x - b.x, a.z - b.z) > JOINT_TOL + 1e-9) ok = false;
+        }
+      }
+      if (ok) {
+        ok = ms.every(function (m) {
+          var t = Object.assign({}, m.w);
+          t['x' + m.end] = p0.x;
+          t['z' + m.end] = p0.z;
+          return !d.isDegenerate(t);
+        });
+      }
+      ms.forEach(function (m) {
+        if (ok) {
+          m.w['x' + m.end] = p0.x;
+          m.w['z' + m.end] = p0.z;
+        } else {
+          delete m.w['j' + m.end];
+        }
+      });
+    });
+  }
+
+  function endPoint(m) {
+    return { x: m.w['x' + m.end], z: m.w['z' + m.end] };
   }
 
   function fail(error) {
@@ -140,6 +210,7 @@
       w.x1 = a.x; w.z1 = a.z; w.x2 = b.x; w.z2 = b.z;
       if (!d.isDegenerate(w)) walls.push(w);
     });
+    normaliseJoints(walls, d);
     var boards = doc.boards.map(function (raw) {
       var b = pickBoard(raw);
       var p = d.clampToHall({ x: b.x, z: b.z }, d.hall, 0);

@@ -14,7 +14,11 @@
  *   WC is drawn as a closed door of CONFIG.wcDoor (w wide along X, h high)
  *   centred on wc.x in the z = 19.5 wall (scene.js wcDoorRect). It is not an
  *   exit, keeps the wall solid and is not an obstacle.
- * - Wall = {id, standId, x1, z1, x2, z2}: a segment of height CONFIG.wallHeight.
+ * - Wall = {id, standId, x1, z1, x2, z2, j1?, j2?}: a segment of height
+ *   CONFIG.wallHeight. j1 / j2 (optional, non-empty strings) are the joint
+ *   ids ("punto d'incontro") of endpoint 1 / 2: all wall endpoints that share
+ *   a joint id are one meeting point and always coincide (2+ endpoints).
+ *   The initial layout links the four corners of every stand ('j-s1-1'..).
  * - Board = {id, standId|null, kind:'main'|'stand', x, z, rot, w, d, h}:
  *   (x, z) is the footprint centre, rot is in radians about +Y, and at rot 0
  *   the width w lies along X and the depth d along Z. Main boards have
@@ -80,7 +84,12 @@
       for (var k = 0; k < 4; k++) {
         var a = corners[k];
         var b = corners[(k + 1) % 4];
-        walls.push({ id: standId + '-w' + (k + 1), standId: standId, x1: a[0], z1: a[1], x2: b[0], z2: b[1] });
+        // Corner n (1..4) is corners[n - 1]: the joint 'j-<stand>-<n>' links
+        // the end of the previous wall with the start of the next one.
+        walls.push({
+          id: standId + '-w' + (k + 1), standId: standId, x1: a[0], z1: a[1], x2: b[0], z2: b[1],
+          j1: 'j-' + standId + '-' + (k + 1), j2: 'j-' + standId + '-' + ((k + 1) % 4 + 1)
+        });
       }
     }
     var boards = CONFIG.mainBoards.map(function (b) {

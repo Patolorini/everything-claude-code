@@ -38,6 +38,31 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
   allungare uno stand esistente selezionare prima una sua parete
 - "Snap" aggancia le misure a 0,1 m (e le rotazioni a 15 gradi)
 
+**Punti d'incontro** (pareti collegate, nella vista "Pareti")
+- due pareti che si toccano possono essere collegate in un *punto d'incontro*:
+  le loro estremità restano sempre unite
+- nella pianta iniziale gli angoli di ogni stand sono già collegati; i punti
+  d'incontro si vedono come quadrati pieni scuri con il bordo bianco (più
+  grandi delle maniglie), visibili finché lo strumento "Pareti" è attivo
+- un quadrato vuoto indica estremità che si toccano (meno di 0,3 m) ma non
+  sono ancora collegate
+- il modo più semplice per collegare: trascinare la maniglia di un'estremità e
+  rilasciarla vicino (entro 0,3 m) all'estremità di un'altra parete; si aggancia
+  da sola e il messaggio accanto ai pulsanti lo conferma
+- "Collega" collega le estremità della parete selezionata a tutte quelle vicine
+  (entro 0,3 m) e dice quanti punti ha collegato; "Scollega" la stacca da tutti
+  i suoi punti d'incontro (non si sposta nulla)
+- spostando un angolo (la sua maniglia o il quadrato del punto d'incontro) si
+  spostano insieme tutte le pareti collegate; spostando o ruotando una parete
+  intera, quelle collegate si allungano per seguirla. Se così una parete
+  collegata diventerebbe troppo corta, la modifica non viene fatta
+- eliminando una parete, i suoi punti d'incontro restano alle altre pareti
+  (un punto rimasto con una sola parete sparisce)
+- due pareti collegate non danno l'avviso "Passaggio < 1,2 m" tra loro
+- i collegamenti si salvano con la pianta (Salva, Scarica file, salvataggio
+  automatico). Le piante salvate prima di questa versione si caricano senza
+  punti d'incontro: usare "Collega" o "Ripristina pianta"
+
 **Quadretti** (nella vista dall'alto)
 - "Aggiungi quadretto" lo aggiunge allo stand selezionato (senza stand
   selezionato lo aggiunge a s1 e lo dice)

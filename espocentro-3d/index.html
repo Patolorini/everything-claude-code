@@ -81,8 +81,11 @@
     <button type="button" id="add-wall">Aggiungi parete</button>
     <button type="button" id="rotate-wall" title="Ruota di 15 gradi (R)">Ruota 15&deg;</button>
     <button type="button" id="delete-wall" title="Elimina la parete selezionata (Canc)">Elimina</button>
+    <button type="button" id="link-wall" title="Collega le estremità della parete a quelle vicine (punto d'incontro)">Collega</button>
+    <button type="button" id="unlink-wall" title="Stacca la parete dai punti d'incontro">Scollega</button>
     <label><input type="checkbox" id="snap-toggle" checked> Snap</label>
-    <span class="hint">Trascina una parete per spostarla, le maniglie per allungarla o ruotarla</span>
+    <span id="wall-status" role="status"></span>
+    <span class="hint">Trascina una parete per spostarla, le maniglie per allungarla o ruotarla; rilascia un'estremità vicino a un'altra per collegarle (quadrato vuoto = collegabile)</span>
   </div>
   <div id="boards-panel" role="group" aria-label="Quadretti elettrici" hidden>
     <button type="button" id="add-board" title="Aggiunge un quadretto allo stand selezionato (o allo stand s1)">Aggiungi quadretto</button>
