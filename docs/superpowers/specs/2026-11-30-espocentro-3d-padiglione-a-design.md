@@ -48,3 +48,15 @@ Dettagli visivi, controlli, UI del pannello quote.
 
 ## Stato
 Approvato dall'utente il 2026-11-30.
+
+## Aggiunte richieste dopo la prima consegna (2026-11-30)
+- Struttura in grigi, colore solo ai quadri elettrici (fatto). Segnali di avviso restano rossi.
+- Muri che si toccano collegabili con un punto d'incontro (in corso).
+- Al posto del WC una porta chiusa verso l'esterno con la scritta "WC" (fatto).
+- Rete elettrica (decisa con l'utente: "basta un cavo", cioe' un solo cavo per collegamento, niente fase/neutro/terra):
+  - Quadri principali = fonti di energia, sempre alimentati. Quadretti degli stand = sottofonti: funzionano solo se collegati, direttamente o a catena, a un quadro principale.
+  - Prese (scelte mie, modificabili): quadro principale 4 uscite e nessun ingresso; quadretto di stand 1 ingresso e 3 uscite. Un cavo collega un'uscita a un ingresso; un'uscita e un ingresso accettano un solo cavo; niente collegamento di un quadro con se stesso.
+  - Alimentato = raggiungibile da un quadro principale seguendo cavi uscita -> ingresso (i cicli non rompono nulla). Spia accesa/spenta sul quadro; cavo luminoso se porta corrente, scuro se no. Togliere un cavo spegne subito i quadri a valle.
+  - Cavi in linea retta tra prese, lunghezza in metri (distanza in pianta). Punti intermedi, percorso lungo le aste e fili separati L/N/PE: fuori ambito per ora.
+  - Strumento "Cavi" in vista dall'alto: trascina da una uscita a un ingresso; clic su un cavo lo seleziona, Canc lo elimina. Il pannello dei quadretti dice se il quadro e' alimentato e da quale quadro principale. Un quadretto non alimentato compare tra gli avvisi (informativo, non blocca).
+  - Dati: `cables` opzionale nel layout (id, fromBoardId, fromPort, toBoardId, toPort); eliminare un quadro elimina i suoi cavi; salvataggio e caricamento li conservano.
