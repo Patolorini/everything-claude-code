@@ -16,8 +16,13 @@
  *   setSize(layout, id, w, d, h, opts)     w, d, h must be finite numbers > 0.
  *   Each returns {layout, boardId} with a NEW layout (the input is never
  *   mutated; walls are shared), or null when rejected: unknown id, bad
- *   arguments, or a main board while it is locked. Centres are snapped (with
- *   snapOn) and clamped to the hall by the centre, margin 0, as state.js does.
+ *   arguments, a main board while it is locked, or a footprint that cannot fit
+ *   in the hall. The whole footprint is kept in the hall: the centre is
+ *   clamped per axis by the rotated half-extents (ex = |w/2 cos r| +
+ *   |d/2 sin r|, ez = |w/2 sin r| + |d/2 cos r|; x in [ex, L - ex], z in
+ *   [ez, W - ez]). add and move snap the centre first (with snapOn); rotate
+ *   and setSize re-clamp the current centre. state.js keeps its looser
+ *   centre-only clamp, which every position produced here satisfies.
  *   opts = {snapOn (default true), step (default CONFIG.snap), hall (default
  *   CONFIG.hall), unlockMain (default false)}.
  *   isLocked(board, opts): a main board while opts.unlockMain is not true.
@@ -96,11 +101,37 @@
       d: d,
       hall: hall,
       unlockMain: o.unlockMain === true,
-      pt: function (x, z) {
-        var p = d.clampToHall({ x: d.snap(x, step, snapOn), z: d.snap(z, step, snapOn) }, hall, 0);
-        return { x: clean(p.x), z: clean(p.z) };
+      // Centre of board b (its w, d, rot) placed at (x, z): optionally snapped,
+      // then clamped per axis by the rotated half-extents so the whole
+      // footprint stays in the hall. null when the footprint cannot fit.
+      place: function (b, x, z, snapIt) {
+        var e = halfExtents(b);
+        if (2 * e.x > hall.length + 1e-9 || 2 * e.z > hall.width + 1e-9) return null;
+        var px = snapIt ? d.snap(x, step, snapOn) : x;
+        var pz = snapIt ? d.snap(z, step, snapOn) : z;
+        return {
+          x: clean(clamp(px, e.x, Math.max(e.x, hall.length - e.x))),
+          z: clean(clamp(pz, e.z, Math.max(e.z, hall.width - e.z)))
+        };
       }
     };
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.min(Math.max(v, lo), hi);
+  }
+
+  // Half-extents along X and Z of the footprint of board b turned by b.rot.
+  function halfExtents(b) {
+    var c = Math.abs(Math.cos(b.rot));
+    var s = Math.abs(Math.sin(b.rot));
+    return { x: clean(b.w / 2 * c + b.d / 2 * s), z: clean(b.w / 2 * s + b.d / 2 * c) };
+  }
+
+  // withBoard for b re-clamped at its own centre (no snap), or null if it cannot fit.
+  function placed(layout, i, b, c) {
+    var p = c.place(b, b.x, b.z, false);
+    return p ? withBoard(layout, i, Object.assign(b, { x: p.x, z: p.z })) : null;
   }
 
   function hasBoards(layout) {
@@ -145,8 +176,11 @@
     });
     n++;
     while (taken[prefix + n]) n++;
-    var p = c.pt(x, z);
-    var b = { id: prefix + n, standId: standId, kind: 'stand', x: p.x, z: p.z, rot: 0, w: S.w, d: S.d, h: S.h };
+    var b = { id: prefix + n, standId: standId, kind: 'stand', x: x, z: z, rot: 0, w: S.w, d: S.d, h: S.h };
+    var p = c.place(b, x, z, true);
+    if (!p) return null;
+    b.x = p.x;
+    b.z = p.z;
     return { layout: Object.assign({}, layout, { boards: layout.boards.concat([b]) }), boardId: b.id };
   }
 
@@ -155,7 +189,8 @@
     var c = ctx(opts);
     var i = editable(layout, id, c);
     if (i < 0) return null;
-    var p = c.pt(x, z);
+    var p = c.place(layout.boards[i], x, z, true);
+    if (!p) return null;
     return withBoard(layout, i, Object.assign({}, layout.boards[i], { x: p.x, z: p.z }));
   }
 
@@ -168,7 +203,7 @@
     var next = Math.abs(rot - k * QUARTER) < 1e-9
       ? (((k + 1) % 4) + 4) % 4 * QUARTER
       : (((rot + QUARTER) % TURN) + TURN) % TURN;
-    return withBoard(layout, i, Object.assign({}, layout.boards[i], { rot: next }));
+    return placed(layout, i, Object.assign({}, layout.boards[i], { rot: next }), c);
   }
 
   function remove(layout, id, opts) {
@@ -181,9 +216,10 @@
 
   function setSize(layout, id, w, d, h, opts) {
     if (!fin(w, d, h) || !(w > 0 && d > 0 && h > 0)) return null;
-    var i = editable(layout, id, ctx(opts));
+    var c = ctx(opts);
+    var i = editable(layout, id, c);
     if (i < 0) return null;
-    return withBoard(layout, i, Object.assign({}, layout.boards[i], { w: w, d: d, h: h }));
+    return placed(layout, i, Object.assign({}, layout.boards[i], { w: w, d: d, h: h }), c);
   }
 
   function boardsOf(layout, standId) {

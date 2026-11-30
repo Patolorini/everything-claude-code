@@ -509,8 +509,9 @@ async function checkBoards(page) {
 
     if (ed.moveBoard(id, -9, 99) !== true) out.problems.push('moveBoard(-9,99) did not return true');
     const m = get(id);
-    if (!(m.x >= 0 && m.x <= H.length && m.z >= 0 && m.z <= H.width)) out.problems.push('moveBoard(-9,99) left the board outside the hall: ' + JSON.stringify(m));
-    if (m.x !== 0 || m.z !== H.width) out.problems.push('moveBoard(-9,99) not clamped to (0, ' + H.width + '): ' + JSON.stringify(m));
+    // The whole footprint stays inside: at rot 0, x >= w/2 and z <= W - d/2.
+    if (!(m.x - m.w / 2 >= 0 && m.x + m.w / 2 <= H.length && m.z - m.d / 2 >= 0 && m.z + m.d / 2 <= H.width)) out.problems.push('moveBoard(-9,99) left the board footprint outside the hall: ' + JSON.stringify(m));
+    if (m.x !== 0.3 || m.z !== 19.35) out.problems.push('moveBoard(-9,99) not clamped to (0.3, 19.35): ' + JSON.stringify(m));
 
     const main = Object.assign({}, get('main-1'));
     if (ed.moveBoard('main-1', 10, 10) !== false) out.problems.push('locked main board accepted moveBoard');
