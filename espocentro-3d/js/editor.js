@@ -51,6 +51,10 @@
  *       of a joint node / hollow candidate: hit = clamp(0.25 * wallPx, 6,
  *       15) (r and cand scale with it from 13 and 18), wallPx being the
  *       on-screen length of the shortest wall at that point.
+ *   handleSizePx(wallPx) -> {hit, r}: grab radius and drawn radius (px) of
+ *       an endpoint handle of the selected wall: hit = min(14,
+ *       jointSizePx(wallPx).hit) (r scales from 9), wallPx being the
+ *       on-screen length of the shortest wall at that endpoint.
  *   shortestWallAt(layout, x, z) -> length (m) of the shortest wall with an
  *       endpoint at (x, z), Infinity when none.
  *
@@ -78,7 +82,9 @@
  *   on, in top view: a click picks a wall (raycast of the active camera
  *   against stand wall meshes only - lanterns and rods are ignored - falling
  *   back to the nearest wall within a few pixels), dragging its body moves
- *   it, the square endpoint handles stretch it, the round rotate handle turns it
+ *   it, the square endpoint handles stretch it (their size capped like the joint
+ *   nodes by handleSizePx, so on a phone the middle of a selected wall still
+ *   moves it), the round rotate handle turns it
  *   (15 degree steps with snap on); R rotates by 15 degrees, Canc/Delete
  *   deletes (both ignored while a wall is being dragged). A drag step that
  *   leaves the wall's coordinates unchanged commits and rebuilds nothing.
@@ -92,7 +98,8 @@
  *   middle of a wall stays free. A press inside a joint node's hit radius
  *   (when no handle of the selected wall is under the pointer) drags the
  *   whole joint; a press there that ends without moving selects the wall
- *   under the pointer (pickAt), else the joint's first wall. Dropping a
+ *   under the pointer (pickAt), else the joint's first wall; a press on an
+ *   end handle that ends without moving does the same (else keeps the wall). Dropping a
  *   dragged endpoint or joint within 0.3 m of an endpoint of another wall
  *   it is not joined to snaps it exactly onto that endpoint and links them
  *   (the status line says so). Drag steps compare every wall, so a step
@@ -115,6 +122,8 @@
   var JOINT_HIT_PX = 15; // grab radius around a joint node, at most...
   var JOINT_MIN_PX = 6; // ...and at least (see jointSizePx)
   var CAND_R_PX = 18; // hollow candidate square: drawn around a joint node too
+  var HANDLE_R_PX = 9; // endpoint / rotate handle drawn radius, at most (see handleSizePx)
+  var HANDLE_HIT_PX = 14; // grab radius around a handle, at most
 
   function deps() {
     if (typeof module !== 'undefined') {
@@ -442,6 +451,16 @@
     return { hit: hit, r: JOINT_R_PX * k, cand: CAND_R_PX * k };
   }
 
+  // On-screen size of an endpoint handle of the selected wall: the same cap
+  // as a joint node (jointSizePx of the shortest wall at that endpoint), never
+  // above HANDLE_HIT_PX / HANDLE_R_PX. On a phone at fit zoom (a 3.9 m wall
+  // is about 20 px) both handles take 6 px each, so the middle of the wall
+  // still drags the whole wall instead of stretching it.
+  function handleSizePx(wallPx) {
+    var hit = Math.min(HANDLE_HIT_PX, jointSizePx(wallPx).hit);
+    return { hit: hit, r: HANDLE_R_PX * hit / HANDLE_HIT_PX };
+  }
+
   // Length (m) of the shortest wall with an endpoint at (x, z) (within
   // 1e-6 m), or Infinity when none.
   function shortestWallAt(layout, x, z) {
@@ -487,7 +506,7 @@
     move: move, stretch: stretch, rotate: rotate, remove: remove, add: add,
     link: link, autoLink: autoLink, unlink: unlink, jointMembers: jointMembers,
     joints: joints, linkCandidates: linkCandidates, LINK_TOL: LINK_TOL,
-    jointSizePx: jointSizePx, shortestWallAt: shortestWallAt
+    jointSizePx: jointSizePx, handleSizePx: handleSizePx, shortestWallAt: shortestWallAt
   };
   // Overlay colours (hex): neutral greys, so only the boards carry colour.
   var OVERLAY_COLORS = {
@@ -513,8 +532,6 @@
   // Browser tool
   // ===========================================================================
 
-  var HANDLE_R_PX = 9; // drawn handle radius
-  var HANDLE_HIT_PX = 14; // grab radius around a handle
   var PICK_TOL_PX = 8; // nearest-wall fallback tolerance
   var ROT_OFFSET_PX = 34; // rotate handle distance from the wall centre
   var DRAG_START_PX = 3; // movement before a press becomes a drag
@@ -705,8 +722,11 @@
       stem.position.set(hw.c.x + sx / 2, y, hw.c.z + sz / 2);
       stem.rotation.set(0, -Math.atan2(sz, sx), 0);
       stem.scale.set(Math.hypot(sx, sz), 0.01, 2 / ppm);
-      var r = HANDLE_R_PX / ppm;
+      var layout = EC.state.layout;
       [[h1, hw.e1], [h2, hw.e2], [hr, hw.rotate]].forEach(function (p) {
+        // End handles capped like the joint nodes; the rotate handle sits
+        // off the wall and keeps its full size.
+        var r = (p[0] === hr ? HANDLE_R_PX : handleSizePx(shortestWallAt(layout, p[1].x, p[1].z) * ppm).r) / ppm;
         p[0].position.set(p[1].x, y + 0.05, p[1].z);
         p[0].scale.set(r, 0.01, r);
       });
@@ -833,10 +853,13 @@
     function handleAt(clientX, clientY) {
       var pos = editor.handleScreenPositions();
       if (!pos) return null;
+      var w = selectedWall();
+      var ppm = pxPerM();
       var best = null;
       ['e1', 'e2', 'rotate'].forEach(function (k) {
         var d = Math.hypot(pos[k].x - clientX, pos[k].y - clientY);
-        if (d <= HANDLE_HIT_PX && (!best || d < best.d)) best = { d: d, kind: k };
+        var hit = k === 'rotate' ? HANDLE_HIT_PX : handleSizePx(shortestWallAt(EC.state.layout, w['x' + k[1]], w['z' + k[1]]) * ppm).hit;
+        if (d <= hit && (!best || d < best.d)) best = { d: d, kind: k };
       });
       return best && best.kind;
     }
@@ -990,9 +1013,9 @@
       var d = drag;
       cancelDrag();
       if (e.type === 'pointerup' && d.moved && (d.kind === 'e1' || d.kind === 'e2')) dropLink(d.id, d.kind === 'e1' ? 1 : 2);
-      // A tap on a joint node (no drag) is never a dead input: select the
-      // wall under the pointer, else the joint's first wall.
-      if (e.type === 'pointerup' && !d.moved && d.joint) {
+      // A tap on a joint node or on an end handle (no drag) is never a dead input:
+      // select the wall under the pointer, else the dragged wall.
+      if (e.type === 'pointerup' && !d.moved && (d.joint || d.kind === 'e1' || d.kind === 'e2')) {
         var pick = pickAt(e.clientX, e.clientY);
         select(pick ? pick.wallId : d.id);
       }

@@ -15,7 +15,10 @@
 // between jointed walls, joint and hollow candidate markers, Collega /
 // Scollega, real drags of a joint node and of an endpoint dropped onto
 // another wall's endpoint; on a 390x800 phone view a click on the middle of a
-// wall or on a joint selects a wall and a joint drag still works; a legacy
+// wall or on a joint selects a wall and a joint drag still works; with a wall
+// selected its capped end handles leave the middle free to move it, a tap on
+// its corner keeps a wall selected, and at 1280x720 an endpoint drag still
+// stretches; a legacy
 // autosave / file without joints gets its stand corners joined again with a
 // status line), the electrical boards ("Quadretti"
 // tool, board API, main-board lock, size panel, per-stand list, distance label,
@@ -27,7 +30,8 @@
 // along a chain, click + Canc / "Elimina cavo" remove a cable, unpowered
 // boards listed as informational warnings, leak-free rebuild with cables; on a
 // 390x800 touch phone tap-tap creates a cable, Esc / floor tap disarm, a
-// jittery tap still counts, the Cavi panel stays on screen off the side panel),
+// jittery tap still counts, an armed source survives a pan and a pinch, the
+// Cavi panel stays on screen off the side panel),
 // the grayscale structure (every material and canvas texture except boards,
 // board LEDs, cables and warnings is neutral grey; main boards blue, stand
 // boards orange) and
@@ -1522,6 +1526,117 @@ async function checkPhoneJoints(browser) {
   for (const p of problems) fail(p);
 }
 
+// ---- selection handles on a phone and on a desktop (final fix 2026-11-30) ----
+// With a wall SELECTED at phone fit zoom (a 3.9 m wall is about 20 px), its
+// end handles must not cover the whole wall: a drag from the middle moves it
+// (same delta at both ends, same length); a tap on its own corner keeps a
+// wall of that corner selected and changes nothing; at 1280x720 an endpoint
+// handle keeps its 14 px reach and still stretches the wall.
+async function checkPhoneHandles(browser) {
+  const problems = [];
+  const errors = [];
+  const open = async (width, height) => {
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    page.on('console', (m) => { if (m.type() === 'error') errors.push('handles ' + width + ' console: ' + m.text()); });
+    page.on('pageerror', (e) => errors.push('handles ' + width + ' pageerror: ' + e.message));
+    await page.goto(pathToFileURL(indexPath).href);
+    await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+    await page.evaluate(() => { window.EC.files.reset(true); window.EC.setMode('top'); });
+    if (!(await page.evaluate(() => window.EC.editor.isActive()))) await page.click('#toolbar [data-tool="walls"]');
+    return { context, page };
+  };
+  const helpers = (page) => ({
+    screenOf: (x, z) => page.evaluate(([px, pz]) => {
+      const EC = window.EC;
+      const v = new THREE.Vector3(px, EC.CONFIG.wallHeight, pz).project(EC.getActiveCamera());
+      const r = document.getElementById('view').getBoundingClientRect();
+      return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+    }, [x, z]),
+    get: (id) => page.evaluate((wid) => Object.assign({}, window.EC.state.layout.walls.find((w) => w.id === wid)), id),
+    sel: () => page.evaluate(() => window.EC.state.selection),
+    ppm: () => page.evaluate(() => { const t = window.EC.nav.topCamera; return document.getElementById('view').clientWidth * t.zoom / (t.right - t.left); }),
+    drag: async (from, dx, dy) => {
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + dx / 2, from.y + dy / 2, { steps: 3 });
+      await page.mouse.move(from.x + dx, from.y + dy, { steps: 3 });
+      await page.mouse.up();
+    }
+  });
+  const len = (w) => Math.hypot(w.x2 - w.x1, w.z2 - w.z1);
+
+  // ---- phone 390x800 ----
+  {
+    const { context, page } = await open(390, 800);
+    const h = helpers(page);
+    const ppm = await h.ppm();
+    // s5-w1: x 33..36.9 at z 6.7, top wall of s5. Select it by clicking its middle.
+    const mid = await h.screenOf(34.95, 6.7);
+    await page.mouse.click(mid.x, mid.y);
+    let s = await h.sel();
+    if (!s || s.id !== 's5-w1') problems.push('phone handles: a click on the middle of s5-w1 selected ' + JSON.stringify(s));
+    const hit = await page.evaluate((p) => window.EC.editorCore.handleSizePx ? window.EC.editorCore.handleSizePx(3.9 * p).hit : null, ppm);
+    // With s5-w1 still selected: drag its middle up (towards z = 0) by 12 px.
+    const w0 = await h.get('s5-w1');
+    await h.drag(mid, 0, -12);
+    const w1 = await h.get('s5-w1');
+    const d1 = { x: w1.x1 - w0.x1, z: w1.z1 - w0.z1 };
+    const d2 = { x: w1.x2 - w0.x2, z: w1.z2 - w0.z2 };
+    const moved = Math.abs(d1.x - d2.x) < 1e-6 && Math.abs(d1.z - d2.z) < 1e-6 && Math.abs(len(w1) - len(w0)) < 1e-6 && Math.hypot(d1.x, d1.z) > 0.5;
+    if (!moved) problems.push('phone handles: a drag from the middle of the selected s5-w1 did not move it (stretched?): ' + JSON.stringify({ w0, w1 }));
+    s = await h.sel();
+    if (!s || s.id !== 's5-w1') problems.push('phone handles: the body drag lost the selection: ' + JSON.stringify(s));
+    // Tap the selected wall's own corner (s5 corner 1, joint j-s5-1).
+    const corner = { x: w1.x1, z: w1.z1 };
+    const cp = await h.screenOf(corner.x, corner.z);
+    const before = JSON.stringify(await page.evaluate(() => window.EC.state.layout.walls));
+    await page.mouse.click(cp.x, cp.y);
+    s = await h.sel();
+    const atCorner = await page.evaluate(([id, x, z]) => {
+      const w = window.EC.state.layout.walls.find((k) => k.id === id);
+      return !!w && ((Math.abs(w.x1 - x) < 1e-6 && Math.abs(w.z1 - z) < 1e-6) || (Math.abs(w.x2 - x) < 1e-6 && Math.abs(w.z2 - z) < 1e-6));
+    }, [s && s.id, corner.x, corner.z]);
+    if (!s || s.type !== 'wall' || !atCorner) problems.push('phone handles: a tap on the selected wall\'s corner selected ' + JSON.stringify(s));
+    if (JSON.stringify(await page.evaluate(() => window.EC.state.layout.walls)) !== before) problems.push('phone handles: a tap on the corner changed the layout');
+    const handles = await page.evaluate(() => window.EC.editor.handleScreenPositions());
+    if (!handles) problems.push('phone handles: no handles after the corner tap');
+    // A tap on the rotate handle (off the wall, 34 px into the stand) keeps the selection.
+    await page.evaluate(() => window.EC.editor.select('s5-w1'));
+    const rh = await page.evaluate(() => window.EC.editor.handleScreenPositions());
+    const beforeRot = JSON.stringify(await page.evaluate(() => window.EC.state.layout.walls));
+    if (rh) await page.mouse.click(rh.rotate.x, rh.rotate.y);
+    const sr = await h.sel();
+    if (!sr || sr.id !== 's5-w1') problems.push('phone handles: a tap on the rotate handle selected ' + JSON.stringify(sr));
+    if (JSON.stringify(await page.evaluate(() => window.EC.state.layout.walls)) !== beforeRot) problems.push('phone handles: a tap on the rotate handle changed the layout');
+    console.log('phone handles: ' + ppm.toFixed(2) + ' px/m, end handle hit ' + hit + ' px; body drag moved s5-w1 by ' +
+      JSON.stringify(d1) + ', corner tap -> ' + JSON.stringify(s));
+    if (!(hit >= 6 && hit < 14)) problems.push('phone handles: end handle hit radius ' + hit + ' px is not capped');
+    await context.close();
+  }
+
+  // ---- desktop 1280x720: the endpoint handle keeps its reach ----
+  {
+    const { context, page } = await open(1280, 720);
+    const h = helpers(page);
+    await page.evaluate(() => window.EC.editor.select('s5-w2'));
+    const w0 = await h.get('s5-w2'); // x 36.9, z 6.7 .. 12.8 (right wall of s5)
+    const ppm = await h.ppm();
+    const hit = await page.evaluate((p) => window.EC.editorCore.handleSizePx ? window.EC.editorCore.handleSizePx(window.EC.editorCore.shortestWallAt(window.EC.state.layout, 36.9, 12.8) * p).hit : null, ppm);
+    if (hit !== 14) problems.push('desktop handles: end handle hit radius ' + hit + ' px, expected 14');
+    // Grab endpoint 2 12 px off its centre (inside 14 px) and pull it down 40 px.
+    await page.evaluate(() => window.EC.editor.unlinkWall('s5-w2')); // stretch alone, no joint drag
+    const hp = await page.evaluate(() => window.EC.editor.handleScreenPositions());
+    await h.drag({ x: hp.e2.x + 8, y: hp.e2.y + 9 }, 0, 40);
+    const w1 = await h.get('s5-w2');
+    if (!(w1.z2 > w0.z2 + 0.5) || w1.x1 !== w0.x1 || w1.z1 !== w0.z1) problems.push('desktop handles: an endpoint handle drag did not stretch s5-w2: ' + JSON.stringify({ w0, w1 }));
+    console.log('desktop handles: ' + ppm.toFixed(2) + ' px/m, end handle hit ' + hit + ' px; e2 drag z2 ' + w0.z2 + ' -> ' + w1.z2);
+    await context.close();
+  }
+  problems.push(...errors);
+  for (const p of problems) fail(p);
+}
+
 // ---- "Cavi" on a phone: touch taps and the panel layout (review fix 2026-11-30)
 // At fit zoom on a 390 px screen a board is about 3 x 1.5 px: a tap must arm
 // it, a second tap on another board creates the cable, Esc / a tap on the
@@ -1631,6 +1746,39 @@ async function checkPhoneCables(browser) {
   s = await st();
   if (s.armed !== null || s.cables.length !== 2) problems.push('phone: a tap on empty floor did not disarm: ' + JSON.stringify(s));
 
+  // Armed through a pan and a pinch (final fix 2026-11-30): arm A, pan on the
+  // floor, pinch (the second finger lands on B), then a tap on B connects;
+  // only a real tap on empty floor disarms.
+  await page.evaluate(([a, b]) => { const EC = window.EC; const c = EC.state.layout.cables.find((k) => k.fromBoardId === a && k.toBoardId === b); EC.editor.removeCable(c.id); }, [ids.a, ids.b]);
+  await tap(pa);
+  const floor = { x: pb.x, y: pb.y - 40 };
+  await touchPath([[floor.x, floor.y], [floor.x + 20, floor.y + 4], [floor.x + 45, floor.y + 8], [floor.x + 60, floor.y + 10]]);
+  s = await st();
+  if (s.armed !== ids.a || s.status !== 'Tocca il quadretto da alimentare') problems.push('phone: a pan on the floor disarmed the source: ' + JSON.stringify(s));
+  const pinchFrom = await at(ids.b);
+  await page.evaluate(([f, b]) => {
+    const c = document.getElementById('view');
+    const ev = (type, id, x, y) => c.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 41, clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, cancelable: true }));
+    ev('pointerdown', 41, f.x, f.y);
+    ev('pointerdown', 42, b.x, b.y); // second finger lands on a board
+    for (let i = 1; i <= 5; i++) { ev('pointermove', 41, f.x - 6 * i, f.y - 4 * i); ev('pointermove', 42, b.x + 6 * i, b.y + 4 * i); }
+    ev('pointerup', 42, b.x + 30, b.y + 20);
+    ev('pointerup', 41, f.x - 30, f.y - 20);
+  }, [{ x: pinchFrom.x - 40, y: pinchFrom.y - 40 }, pinchFrom]);
+  s = await st();
+  if (s.armed !== ids.a || s.status !== 'Tocca il quadretto da alimentare' || s.cables.length !== 1) problems.push('phone: a pinch (second finger on a board) disarmed the source or made a cable: ' + JSON.stringify(s));
+  const pb2 = await at(ids.b);
+  if (!pb2.onCanvas) problems.push('phone: after pan / pinch board B is covered at ' + JSON.stringify(pb2));
+  await tap(pb2);
+  s = await st();
+  if (!s.cables.includes(ids.a + '>' + ids.b) || s.armed !== null) problems.push('phone: after pan and pinch a tap on B did not connect A -> B: ' + JSON.stringify(s));
+  await page.click('#toolbar [data-mode="top"]'); // a second "Dall'alto": back to the fitted view
+  await tap(pb);
+  await tap(pb, 0, -40);
+  s = await st();
+  if (s.armed !== null) problems.push('phone: after the pinch check a tap on empty floor did not disarm: ' + JSON.stringify(s));
+  console.log('phone cables: armed through pan + pinch, then tap -> ' + JSON.stringify(s.cables));
+
   // A drag that ends back on its source board says so.
   await touchPath([[pb.x, pb.y], [pb.x + 20, pb.y - 30], [pb.x + 1, pb.y], [pb.x + 1, pb.y]]);
   s = await st();
@@ -1641,7 +1789,7 @@ async function checkPhoneCables(browser) {
   await page.mouse.click(pb.x, pb.y);
   s = await st();
   if (s.armed !== null || s.status !== 'Quadro già alimentato da un altro cavo') problems.push('phone: click A, click fed B did not report the error: ' + JSON.stringify(s));
-  await page.evaluate(([a, b]) => { const EC = window.EC; const c = EC.state.layout.cables.find((k) => k.fromBoardId === a && k.toBoardId === b); EC.editor.removeCable(c.id); }, [ids.a, ids.b]);
+  await page.evaluate(([a, b]) => { const EC = window.EC; const c = EC.state.layout.cables.find((k) => k.fromBoardId === a && k.toBoardId === b); if (c) EC.editor.removeCable(c.id); }, [ids.a, ids.b]);
   await page.mouse.click(pa.x, pa.y);
   await page.mouse.click(pb.x, pb.y);
   s = await st();
@@ -1694,12 +1842,16 @@ async function checkLegacyJoints(browser) {
   const want = "Angoli degli stand ricollegati (36 punti d'incontro)";
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
   const errors = [];
-  await context.addInitScript((t) => {
-    try { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('espocentro-padiglione-a-v1-autosave', t); sessionStorage.setItem('seeded', '1'); } } catch (e) { /* ignore */ }
-  }, legacyText);
   const page = await context.newPage();
   page.on('console', (m) => { if (m.type() === 'error') errors.push('legacy console: ' + m.text()); });
   page.on('pageerror', (e) => errors.push('legacy pageerror: ' + e.message));
+  // Seed the legacy autosave from another file:// page of the same origin (no
+  // app running there, so nothing overwrites it). Not with an init script: a
+  // Web Storage access at document start of the reloaded page sometimes sees
+  // a stale / empty storage in Chromium, so a "seed once" guard re-seeded the
+  // legacy layout on the reload (the old flake; see the final-wave report).
+  await page.goto(pathToFileURL(path.resolve(here, '..', 'js', 'config.js')).href);
+  await page.evaluate((t) => localStorage.setItem('espocentro-padiglione-a-v1-autosave', t), legacyText);
   await page.goto(pathToFileURL(indexPath).href);
   await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
   const joints = () => page.evaluate(() => window.EC.editorCore.joints(window.EC.state.layout).length);
@@ -1709,8 +1861,14 @@ async function checkLegacyJoints(browser) {
   let st = await status();
   if (n !== 36) problems.push('legacy autosave restored with ' + n + ' joints, expected 36');
   if (st !== want) problems.push('legacy autosave restore: status ' + JSON.stringify(st));
-  await page.waitForTimeout(800);
-  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem(window.EC.files.AUTOSAVE_KEY)).walls.filter((w) => w.j1 && w.j2).length);
+  // Wait for the migrated autosave itself (not a fixed delay).
+  const storedJoints = () => page.evaluate(() => {
+    try { return JSON.parse(localStorage.getItem(window.EC.files.AUTOSAVE_KEY)).walls.filter((w) => w.j1 && w.j2).length; } catch (e) { return -1; }
+  });
+  await page.waitForFunction(() => {
+    try { return JSON.parse(localStorage.getItem(window.EC.files.AUTOSAVE_KEY)).walls.filter((w) => w.j1 && w.j2).length === 36; } catch (e) { return false; }
+  }, null, { timeout: 5000 }).catch(() => {});
+  const stored = await storedJoints();
   if (stored !== 36) problems.push('the autosave after the migration carries ' + stored + ' walls with joints, expected 36');
   // A stretch of a corner now carries the linked wall along.
   const follow = await page.evaluate(() => {
@@ -1721,12 +1879,16 @@ async function checkLegacyJoints(browser) {
     return a.x2 === b.x1 && a.z2 === b.z1 && b.z1 === 6.2;
   });
   if (!follow) problems.push('migrated corners are not joined: stretching s1-w1 left s1-w2 behind');
-  // Reload: the migrated autosave is restored as is, silently.
+  // Reload right away (the stretch is < 500 ms old, its debounced autosave
+  // has not run): the pagehide flush stores it, and the migrated autosave is
+  // restored as is, silently.
   await page.reload();
   await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
   st = await status();
   n = await joints();
   if (st !== '' || n !== 36) problems.push('second boot of the migrated autosave: status ' + JSON.stringify(st) + ', ' + n + ' joints');
+  const kept = await page.evaluate(() => window.EC.state.layout.walls.find((w) => w.id === 's1-w1').z2);
+  if (kept !== 6.2) problems.push('the stretch made just before the reload was lost (pagehide flush): s1-w1 z2 = ' + kept);
   // Carica da file / Carica of a legacy layout: joints back, one status line.
   const viaText = await page.evaluate((t) => { const ok = window.EC.files.loadText(t, true); return { ok, status: document.getElementById('status').textContent }; }, legacyText);
   n = await joints();
@@ -2457,6 +2619,7 @@ async function main() {
       await finalScreenshots(page);
       await checkStorageContexts(browser);
       await checkPhoneJoints(browser);
+      await checkPhoneHandles(browser);
       await checkLegacyJoints(browser);
       await checkPhoneCables(browser);
     }

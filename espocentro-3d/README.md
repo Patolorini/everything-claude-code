@@ -65,15 +65,20 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
 - due pareti collegate non danno mai l'avviso "Passaggio < 1,2 m" tra loro,
   anche se appartengono a stand diversi
 - su schermi piccoli (o con lo zoom lontano) i quadrati dei punti d'incontro
-  si rimpiccioliscono, così il centro di una parete resta libero; un clic
-  (senza trascinare) su un punto d'incontro seleziona la parete
+  e le maniglie delle estremità della parete selezionata si rimpiccioliscono,
+  così il centro di una parete resta libero (trascinandolo la parete si
+  sposta, non si allunga); un clic (senza trascinare) su un punto d'incontro
+  o su una maniglia di un'estremità seleziona la parete sotto il puntatore
 - i collegamenti si salvano con la pianta (Salva, Scarica file, salvataggio
-  automatico). Una pianta salvata prima di questa versione (senza nessun
-  punto d'incontro) viene ricollegata una sola volta al caricamento (anche
-  il salvataggio automatico alla riapertura): gli angoli di ogni stand le cui
-  estremità coincidono (entro 0,05 m) vengono collegati, mai pareti di stand
-  diversi, e il messaggio "Angoli degli stand ricollegati (N punti
-  d'incontro)" lo conferma
+  automatico). Una pianta senza nessun punto d'incontro (per esempio una
+  salvata prima di questa versione) viene ricollegata a ogni caricamento
+  (Carica, Carica da file e il salvataggio automatico alla riapertura): gli
+  angoli di ogni stand le cui estremità coincidono (entro 0,05 m) vengono
+  collegati, mai pareti di stand diversi, e il messaggio "Angoli degli stand
+  ricollegati (N punti d'incontro)" lo conferma. Succede anche a una pianta
+  in cui sono stati tolti tutti i collegamenti con "Scollega": al
+  caricamento successivo gli angoli che si toccano vengono ricollegati. Basta
+  che resti almeno un punto d'incontro perché non venga ricollegato nulla
 
 **Quadretti** (nella vista dall'alto)
 - "Aggiungi quadretto" lo aggiunge allo stand selezionato (senza stand
@@ -109,9 +114,12 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
 - **tocco su telefono e tablet** (funziona anche con il clic del mouse):
   toccare un quadro (un riquadro grigio lo evidenzia e compare "Tocca il
   quadretto da alimentare"), poi toccare il quadretto da alimentare: il cavo
-  è creato. Toccare di nuovo lo stesso quadro, toccare il pavimento vuoto o
-  premere Esc annulla la scelta. Col dito basta toccare vicino al quadretto
-  (circa 18 pixel) e un tocco che si sposta di poco resta un tocco;
+  è creato. Toccare di nuovo lo stesso quadro, toccare il pavimento vuoto (o
+  un cavo) senza trascinare o premere Esc annulla la scelta. Spostare la
+  vista o fare lo zoom con due dita non la annulla: si può scegliere il
+  quadro, ingrandire per distinguere due quadretti vicini e poi toccare
+  quello giusto. Col dito basta toccare vicino al quadretto (circa 18 pixel)
+  e un tocco che si sposta di poco resta un tocco;
 - all'accensione dello strumento la riga di stato del riquadro spiega come
   collegare (anche su telefono, dove il riquadro sta sopra la pianta e le
   liste scorrono);

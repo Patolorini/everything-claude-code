@@ -74,8 +74,10 @@
  *   an Italian hint. Tap-to-connect (touch and mouse): a tap / click on a
  *   board arms it as source (grey square around it, status 'Tocca il
  *   quadretto da alimentare'); a tap on another board creates the cable;
- *   a tap on the armed board again, a tap on empty floor, Esc, a load or a
- *   reset disarm it. Touch picks the nearest board within 18 px and starts
+ *   a tap on the armed board again, a tap on empty floor or on a cable
+ *   (released without moving, one finger), Esc, a tool or mode change, a load
+ *   or a reset disarm it; a pan or a pinch (also when the second finger lands
+ *   on a board) keeps it armed. Touch picks the nearest board within 18 px and starts
  *   a drag after 8 px (mouse: 6 px and 3 px), so a jittery tap is a tap. A
  *   click on a cable (screen distance to the line within a few pixels)
  *   selects it with a grey halo; Canc / Delete / Backspace (outside inputs)
@@ -346,6 +348,9 @@
 
     var active = false;
     var drag = null; // {pointerId, touch, fromId, sx, sy, moved, cur:{x,z}}
+    // A press off the boards (floor or cable): {pointerId, touch, sx, sy,
+    // moved, multi}. Only an unmoved single-finger release disarms.
+    var press = null;
     var armed = null; // board id armed by a tap (tap-to-connect), or null
 
     // ---- UI -------------------------------------------------------------
@@ -660,6 +665,12 @@
     window.addEventListener('pointerdown', function (e) {
       if (e.target !== canvas || !active || !inTop()) return;
       if (drag) { swallow(e); return; } // a second finger during a cable drag: ignore
+      // A second finger while one is down off the boards: a pinch, left to
+      // walk.js (no cable drag from a board under it, no disarm).
+      // A primary pointer (mouse, first finger) means the old press is over
+      // even if its release was never seen.
+      if (press && (e.isPrimary || e.pointerId === press.pointerId)) press = null;
+      if (press) { press.multi = true; return; }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       var touch = e.pointerType === 'touch';
       var id = pickBoard(e.clientX, e.clientY, touch ? TOUCH_PICK_TOL_PX : PICK_TOL_PX);
@@ -670,7 +681,9 @@
         swallow(e);
         return;
       }
-      if (armed) arm(null); // a tap anywhere but on a board disarms
+      // Off the boards: the armed source stays armed through a pan or a
+      // pinch; only a real tap (released unmoved, see pressEnd) disarms it.
+      press = { pointerId: e.pointerId, touch: touch, sx: e.clientX, sy: e.clientY, moved: false, multi: false };
       var cid = pickCable(e.clientX, e.clientY);
       if (cid) {
         selectCable(cid);
@@ -681,6 +694,8 @@
     }, true);
 
     window.addEventListener('pointermove', function (e) {
+      if (press && e.pointerId === press.pointerId && !press.moved &&
+        Math.hypot(e.clientX - press.sx, e.clientY - press.sy) >= (press.touch ? TOUCH_DRAG_START_PX : DRAG_START_PX)) press.moved = true;
       if (!drag) {
         if (e.target === canvas && active && inTop() && e.buttons === 0) {
           canvas.style.cursor = pickBoard(e.clientX, e.clientY) ? 'crosshair' : pickCable(e.clientX, e.clientY) ? 'pointer' : 'grab';
@@ -712,7 +727,7 @@
         else if (armed === d.fromId) arm(null);
         else {
           var fromId = armed;
-          armed = null;
+          arm(null);
           editor.addCable(fromId, d.fromId); // success clears the status, an error stays in it
         }
       }
@@ -720,6 +735,18 @@
     }
     window.addEventListener('pointerup', pointerEnd, true);
     window.addEventListener('pointercancel', pointerEnd, true);
+    // End of a press off the boards: an unmoved single-finger tap on the floor
+    // or on a cable disarms the armed source; a pan, a pinch or a cancel not.
+    function pressEnd(e) {
+      if (!press || e.pointerId !== press.pointerId) return;
+      var p = press;
+      press = null;
+      if (e.type !== 'pointerup' || p.moved || p.multi || !armed || !active || !inTop()) return;
+      if (pickBoard(e.clientX, e.clientY, p.touch ? TOUCH_PICK_TOL_PX : PICK_TOL_PX)) return;
+      arm(null);
+    }
+    window.addEventListener('pointerup', pressEnd, true);
+    window.addEventListener('pointercancel', pressEnd, true);
 
     // ---- keyboard -------------------------------------------------------
     function typing(t) {
@@ -755,6 +782,7 @@
     });
 
     window.addEventListener('ec:modechange', function () {
+      press = null;
       cancelCable();
       syncUi();
     });

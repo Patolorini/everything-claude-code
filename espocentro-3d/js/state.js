@@ -32,8 +32,9 @@
  *   exact); a joint with one endpoint, with both ends of one wall or with
  *   endpoints farther apart is dropped silently (fields removed). Returns
  *   fresh objects; the input is never mutated.
- * - migrateLegacyJoints(layout) -> {layout, joints}: one-time migration of
- *   layouts saved before joints existed, run by files.js after every load
+ * - migrateLegacyJoints(layout) -> {layout, joints}: migration of layouts
+ *   with no joints at all (saved before joints existed, or every link
+ *   removed with Scollega), run by files.js after every load
  *   (boot autosave restore, Carica, Carica da file) - never by parseLayout,
  *   so saving never re-joins walls the user unlinked. Only when no wall has
  *   j1 / j2 at all: endpoints of walls of the SAME stand that coincide within
