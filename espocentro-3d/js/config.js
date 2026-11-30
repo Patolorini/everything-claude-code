@@ -37,7 +37,7 @@
       { id: 'wc-1', x: 2, z: 18.5 },
       { id: 'wc-2', x: 68, z: 18.5 }
     ],
-    bar: { x: 57, z: 18.5 },
+    bar: { x: 60, z: 18.5 }, // beside (not in front of) exit-bar at x = 57
     mainBoards: [
       { id: 'main-1', standId: null, kind: 'main', x: 4, z: 19.2, rot: 0, w: BOARD_SIZE.w, d: BOARD_SIZE.d, h: BOARD_SIZE.h },
       { id: 'main-2', standId: null, kind: 'main', x: 66, z: 19.2, rot: 0, w: BOARD_SIZE.w, d: BOARD_SIZE.d, h: BOARD_SIZE.h }

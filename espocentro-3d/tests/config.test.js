@@ -55,6 +55,12 @@ test('exactly 3 exits: two on z=0 near the corners, one on z=19.5 near the bar',
   assert.equal(new Set(CONFIG.exits.map((e) => e.id)).size, 3);
 });
 
+test('bar sits at x=60 on the z=19.5 side, clear of the bar exit opening', () => {
+  assert.deepEqual(CONFIG.bar, { x: 60, z: 18.5 });
+  const barExit = CONFIG.exits.find((e) => e.z === 19.5);
+  assert.ok(CONFIG.bar.x - barExit.x >= barExit.width / 2 + 1, 'bar stands in front of the bar exit');
+});
+
 test('two WCs on the z=19.5 side at x about 2 and 68, each with a main board nearby', () => {
   assert.equal(CONFIG.wcs.length, 2);
   const xs = CONFIG.wcs.map((w) => w.x).sort((a, b) => a - b);
