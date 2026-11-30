@@ -7,7 +7,9 @@
  * - exit.x / exit.z is the CENTRE of the opening on the hall wall; the opening
  *   spans x +/- width/2. exit.side is 'left' for the z = 0 wall and 'right'
  *   for the z = 19.5 wall.
- * - wc.x / wc.z and bar.x / bar.z are centre points.
+ * - wc.x / wc.z and bar.x / bar.z are centre points; w (along X) and d (along
+ *   Z) are their footprint sizes, read by scene.js (blocks) and walk.js
+ *   (collision).
  * - Wall = {id, standId, x1, z1, x2, z2}: a segment of height CONFIG.wallHeight.
  * - Board = {id, standId|null, kind:'main'|'stand', x, z, rot, w, d, h}:
  *   (x, z) is the footprint centre, rot is in radians about +Y, and at rot 0
@@ -34,10 +36,10 @@
       { id: 'exit-bar', x: 57, z: 19.5, width: 3, side: 'right' }
     ],
     wcs: [
-      { id: 'wc-1', x: 2, z: 18.5 },
-      { id: 'wc-2', x: 68, z: 18.5 }
+      { id: 'wc-1', x: 2, z: 18.5, w: 3, d: 2 },
+      { id: 'wc-2', x: 68, z: 18.5, w: 3, d: 2 }
     ],
-    bar: { x: 60, z: 18.5 }, // beside (not in front of) exit-bar at x = 57
+    bar: { x: 60, z: 18.5, w: 3, d: 1 }, // beside (not in front of) exit-bar at x = 57
     mainBoards: [
       { id: 'main-1', standId: null, kind: 'main', x: 4, z: 19.2, rot: 0, w: BOARD_SIZE.w, d: BOARD_SIZE.d, h: BOARD_SIZE.h },
       { id: 'main-2', standId: null, kind: 'main', x: 66, z: 19.2, rot: 0, w: BOARD_SIZE.w, d: BOARD_SIZE.d, h: BOARD_SIZE.h }

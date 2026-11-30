@@ -18,7 +18,21 @@
                  padding: 8px 14px; border-radius: 4px; background: rgba(20, 22, 25, 0.75); color: #f2f2f2;
                  font-size: 13px; text-align: center; pointer-events: none; }
     #walk-hint[hidden] { display: none; }
-    @media (max-width: 560px) { #toolbar { top: 44px; left: 12px; right: auto; } }
+    #toolbar button[hidden] { display: none; }
+    #editor-panel { position: fixed; top: 52px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+                    max-width: calc(100vw - 24px); padding: 6px 8px; border-radius: 4px; background: rgba(20, 22, 25, 0.8);
+                    color: #f2f2f2; font: 13px system-ui, sans-serif; }
+    #editor-panel[hidden] { display: none; }
+    #editor-panel button { padding: 5px 10px; border: 1px solid #5a5f66; border-radius: 4px; cursor: pointer;
+                           background: #2a2d31; color: #f2f2f2; font: 13px system-ui, sans-serif; }
+    #editor-panel button:disabled { opacity: 0.45; cursor: not-allowed; }
+    #editor-panel label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+    #editor-panel .hint { opacity: 0.75; }
+    @media (max-width: 560px) {
+      #toolbar { top: 44px; left: 12px; right: auto; }
+      #editor-panel { top: 86px; left: 12px; right: auto; }
+      #editor-panel .hint { display: none; }
+    }
   </style>
 </head>
 <body>
@@ -27,6 +41,14 @@
   <div id="toolbar" role="toolbar" aria-label="Navigazione">
     <button type="button" data-mode="walk" aria-pressed="false">Cammina</button>
     <button type="button" data-mode="top" aria-pressed="false">Dall'alto</button>
+    <button type="button" data-tool="walls" aria-pressed="false" hidden>Pareti</button>
+  </div>
+  <div id="editor-panel" role="group" aria-label="Modifica pareti" hidden>
+    <button type="button" id="add-wall">Aggiungi parete</button>
+    <button type="button" id="rotate-wall" title="Ruota di 15 gradi (R)">Ruota 15&deg;</button>
+    <button type="button" id="delete-wall" title="Elimina la parete selezionata (Canc)">Elimina</button>
+    <label><input type="checkbox" id="snap-toggle" checked> Snap</label>
+    <span class="hint">Trascina una parete per spostarla, le maniglie per allungarla o ruotarla</span>
   </div>
   <div id="walk-hint" hidden>Clicca sulla vista per camminare: WASD o frecce, mouse per guardare, Maiusc per correre, Esc per uscire</div>
 
@@ -37,6 +59,7 @@
   <script src="js/scene.js"></script>
   <script src="js/stands.js"></script>
   <script src="js/walk.js"></script>
+  <script src="js/editor.js"></script>
   <script>
     (function () {
       'use strict';
@@ -45,6 +68,7 @@
       EC.api = EC.createScene(document.getElementById('view'));
       var nav = EC.initNavigation(document.getElementById('view'), document.getElementById('toolbar'));
       EC.setMode(nav.walkSupported ? 'walk' : 'top'); // walk needs pointer lock (desktop)
+      EC.initEditor(document.getElementById('view'), document.getElementById('toolbar')); // "Pareti" tool (top view)
       EC.rebuild(); // builds stands, rods and lanterns, then renders the active camera
       EC.ready = true;
     })();

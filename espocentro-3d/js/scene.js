@@ -307,11 +307,11 @@
       return g;
     }
     C.wcs.forEach(function (wc) {
-      var g = labelledBlock('wc', 'WC', wc.x, wc.z, 3, 2, 2.5, 0xd9dde2, '#2b5f9e');
+      var g = labelledBlock('wc', 'WC', wc.x, wc.z, wc.w, wc.d, 2.5, 0xd9dde2, '#2b5f9e');
       g.userData.wcId = wc.id;
       g.name = wc.id;
     });
-    labelledBlock('bar', 'BAR', C.bar.x, C.bar.z, 3, 1, 1.1, 0x7a4a2a, '#a0522d').name = 'bar';
+    labelledBlock('bar', 'BAR', C.bar.x, C.bar.z, C.bar.w, C.bar.d, 1.1, 0x7a4a2a, '#a0522d').name = 'bar';
 
     // ---- lights ---------------------------------------------------------
     scene.add(new THREE.HemisphereLight(0xfff8ec, 0x6b6660, 0.75));

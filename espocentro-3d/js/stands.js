@@ -8,7 +8,8 @@
  *   and clears root.stands and root.rods, then recreates:
  *   - one white panel per Wall (CONFIG.wallHeight high, PANEL_T thick, centred
  *     on the segment), userData {kind:'standWall', wallId, standId};
- *   - one thin cylinder per linkRods() rod at y = CONFIG.wallHeight,
+ *   - one cylinder (radius ROD_R = 0.03) per linkRods() rod, its centre at
+ *     y = CONFIG.wallHeight + ROD_R so it rests on the wall tops,
  *     userData {kind:'rod', fromStandId, toStandId};
  *   - decorative red/white lanterns sitting on each wall top, one group per
  *     lantern, userData {kind:'lantern', standId} (parts are untagged).
@@ -22,7 +23,7 @@
   'use strict';
 
   var PANEL_T = 0.05; // wall panel thickness
-  var ROD_R = 0.015; // rod radius
+  var ROD_R = 0.03; // rod radius: thick enough to read from the walk view
   var LANTERN_R = 0.16;
 
   function ec() {
@@ -107,7 +108,7 @@
       if (len < 1e-6) return; // touching stands: nothing to bridge
       var rod = new THREE.Mesh(new THREE.CylinderGeometry(ROD_R, ROD_R, len, 8), rodMat);
       rod.quaternion.setFromUnitVectors(up, dir.normalize());
-      rod.position.set((r.x1 + r.x2) / 2, H, (r.z1 + r.z2) / 2);
+      rod.position.set((r.x1 + r.x2) / 2, H + ROD_R, (r.z1 + r.z2) / 2); // resting on the wall tops
       rod.userData = { kind: 'rod', fromStandId: r.fromStandId, toStandId: r.toStandId };
       root.rods.add(rod);
     });

@@ -19,11 +19,14 @@
  * Browser part:
  * - EC.initNavigation(canvas, toolbar): installs the controls and sets
  *   EC.setMode('walk'|'top'), EC.mode, EC.getActiveCamera() and
- *   EC.nav = {walkSupported, topCamera, isLocked(), loopRunning()}.
+ *   EC.nav = {walkSupported, topCamera, start, isLocked(), loopRunning()}.
+ *   A second call returns the existing EC.nav without adding listeners.
+ *   Every mode change dispatches window event 'ec:modechange' {detail:{mode}}.
  *   It replaces EC.api.render so every render (EC.rebuild included) draws
  *   the active camera.
  * - walk: EC.api.camera (perspective) at eye height 1.7 m. The first entry
- *   starts just inside exit-left-1 (x = 4, z = 1) facing +Z into the hall;
+ *   starts just inside exit-left-2 (x = 66, z = 1: the plan-bottom-left exit)
+ *   facing +Z into the hall;
  *   later entries resume where the walker left. Click on the view (or the
  *   "Cammina" button) to take pointer lock; WASD / arrows move at 3 m/s
  *   (Shift: 6 m/s), the mouse looks around, Esc releases. Losing pointer
@@ -161,7 +164,7 @@
   var LOOK_SENS = 0.0022; // rad per pixel
   var MAX_PITCH = Math.PI / 2 - 0.05;
   var MAX_LOOK_JUMP = 300; // px in one mousemove; larger is a lock/recentre artefact
-  var START = { x: 4, z: 1, yaw: Math.PI, pitch: 0 }; // just inside exit-left-1, facing +Z
+  var START = { x: 66, z: 1, yaw: Math.PI, pitch: 0 }; // just inside exit-left-2 (plan bottom-left), facing +Z
   var TOP_HIDDEN = ['ceiling', 'beam', 'lightStrip'];
   var KEYMAP = {
     KeyW: 'f', ArrowUp: 'f',
@@ -183,6 +186,7 @@
   }
 
   function initNavigation(canvas, toolbar) {
+    if (window.EC.nav) return window.EC.nav; // once only: never register the listeners twice
     var THREE = window.THREE;
     var EC = window.EC;
     var api = EC.api;
@@ -191,10 +195,10 @@
     var walkCam = api.camera;
     walkCam.rotation.order = 'YXZ';
 
-    // Static obstacles: WC blocks (3 x 2) and the bar counter (3 x 1), as in scene.js.
+    // Static obstacles: WC blocks and the bar counter, CONFIG footprints as in scene.js.
     var fixed = [];
-    C.wcs.forEach(function (wc) { fixed = fixed.concat(boxSegments(wc.x, wc.z, 3, 2)); });
-    fixed = fixed.concat(boxSegments(C.bar.x, C.bar.z, 3, 1));
+    C.wcs.forEach(function (wc) { fixed = fixed.concat(boxSegments(wc.x, wc.z, wc.w, wc.d)); });
+    fixed = fixed.concat(boxSegments(C.bar.x, C.bar.z, C.bar.w, C.bar.d));
 
     // ---- top camera -----------------------------------------------------
     var topCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
@@ -360,6 +364,7 @@
       }
       syncUi();
       render(); // synchronous, so the new view is on screen immediately
+      window.dispatchEvent(new CustomEvent('ec:modechange', { detail: { mode: mode } }));
       return mode;
     }
 

@@ -6,7 +6,9 @@
 // (EC.state, 36 stand wall panels, 8 rods, lanterns per stand, leak-free
 // EC.rebuild()), the navigation contract (EC.setMode walk/top, toolbar state,
 // ceiling hidden from above, drag pan, wheel and touch-pinch zoom, no leaked
-// requestAnimationFrame loops) and saves screenshots to SMOKE_OUT_DIR
+// requestAnimationFrame loops), the wall editor (EC.editor API, "Pareti"
+// tool, real mouse drags of a wall body / endpoint / rotate handle that must
+// not pan the view, R, Canc, "Aggiungi parete", Snap) and saves screenshots to SMOKE_OUT_DIR
 // (default: os.tmpdir()).
 //
 // Run: node espocentro-3d/tests/smoke.mjs
@@ -27,6 +29,8 @@ const overviewPath = path.join(outDir, 'espocentro-smoke-overview.png');
 const standsPath = path.join(outDir, 'espocentro-smoke-stands.png');
 const topPath = path.join(outDir, 'espocentro-smoke-top.png');
 const walkPath = path.join(outDir, 'espocentro-smoke-walk.png');
+const editPath = path.join(outDir, 'espocentro-smoke-edit.png');
+const editAfterPath = path.join(outDir, 'espocentro-smoke-edit-after.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -115,6 +119,9 @@ async function checkNavigation(page) {
   await page.evaluate(() => window.EC.setMode('walk'));
   s = await state();
   const start = await page.evaluate(() => window.EC.nav.start);
+  if (start.x !== 66 || start.z !== 1) navProblems.push('walk start is not the plan-bottom-left exit (66, 1): ' + JSON.stringify(start));
+  const navAgain = await page.evaluate(() => window.EC.initNavigation(document.getElementById('view'), document.getElementById('toolbar')) === window.EC.nav);
+  if (!navAgain) navProblems.push('initNavigation called twice did not return the existing EC.nav');
   if (s.mode !== 'walk' || s.ortho) navProblems.push('setMode(walk) did not switch to the perspective camera');
   if (Math.abs(s.pos.y - 1.7) > 1e-6) navProblems.push('walk eye height ' + s.pos.y + ' != 1.7');
   if (Math.abs(s.pos.x - start.x) > 1e-6 || Math.abs(s.pos.z - start.z) > 1e-6) navProblems.push('walk camera not at the start ' + JSON.stringify(start) + ': ' + JSON.stringify(s.pos));
@@ -143,6 +150,231 @@ async function checkNavigation(page) {
     console.log('walk: pointer lock not granted in this browser; keyboard walk not exercised');
   }
   for (const p of navProblems) fail(p);
+}
+
+// ---- wall editor (Task 7) ---------------------------------------------------
+async function checkEditor(page) {
+  const problems = [];
+  const fresh = () => page.evaluate(() => {
+    window.EC.state.layout = window.EC.initialLayout();
+    window.EC.state.selection = null;
+    window.EC.rebuild();
+  });
+  const wall = (id) => page.evaluate((wid) => {
+    const w = window.EC.state.layout.walls.find((x) => x.id === wid);
+    return w ? Object.assign({ len: Math.hypot(w.x2 - w.x1, w.z2 - w.z1) }, w) : null;
+  }, id);
+  const info = () => page.evaluate(() => {
+    const EC = window.EC;
+    const t = EC.nav.topCamera;
+    let meshes = 0;
+    EC.api.root.stands.traverse((o) => { if (o.isMesh && o.userData.kind === 'standWall') meshes++; });
+    const vis = (sel) => { const el = document.querySelector(sel); if (!el || el.hidden) return false; const r = el.getBoundingClientRect(); return getComputedStyle(el).display !== 'none' && r.width > 0 && r.height > 0; };
+    return {
+      count: EC.state.layout.walls.length,
+      meshes,
+      selection: EC.state.selection,
+      snapOn: EC.state.snapOn,
+      centre: { x: t.position.x, z: t.position.z },
+      pxPerM: document.getElementById('view').clientWidth / (t.right - t.left),
+      toolVisible: vis('#toolbar [data-tool="walls"]'),
+      panelVisible: vis('#editor-panel'),
+      toolActive: !!EC.editor && EC.editor.isActive()
+    };
+  });
+  // Screen (client) position of a world point on the wall top in the active camera.
+  const screenOf = (x, z) => page.evaluate(([px, pz]) => {
+    const EC = window.EC;
+    const v = new THREE.Vector3(px, EC.CONFIG.wallHeight, pz).project(EC.getActiveCamera());
+    const r = document.getElementById('view').getBoundingClientRect();
+    return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+  }, [x, z]);
+  const drag = async (from, dx, dy) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + dx / 2, from.y + dy / 2, { steps: 5 });
+    await page.mouse.move(from.x + dx, from.y + dy, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  const api = await page.evaluate(() => {
+    const e = window.EC.editor;
+    return !!e && ['moveWall', 'stretchWall', 'rotateWall', 'deleteWall', 'addWall'].every((k) => typeof e[k] === 'function');
+  });
+  if (!api) { fail('EC.editor API missing (moveWall, stretchWall, rotateWall, deleteWall, addWall)'); return; }
+
+  // ---- brief Step 1: programmatic API ----
+  await fresh();
+  const r = await page.evaluate(() => {
+    const EC = window.EC;
+    const H = EC.CONFIG.hall;
+    const L = EC.state.layout;
+    const get = (id) => EC.state.layout.walls.find((w) => w.id === id);
+    const len = (w) => Math.hypot(w.x2 - w.x1, w.z2 - w.z1);
+    const inHall = (w) => [w.x1, w.x2].every((x) => x >= 0 && x <= H.length) && [w.z1, w.z2].every((z) => z >= 0 && z <= H.width);
+    const out = { problems: [] };
+    const id = L.walls[0].id;
+
+    const moved = EC.editor.moveWall(id, 100, 100);
+    if (typeof moved !== 'boolean') out.problems.push('moveWall did not return a boolean');
+    if (!inHall(get(id))) out.problems.push('moveWall(100,100) left the wall outside the hall: ' + JSON.stringify(get(id)));
+
+    const w = get(id);
+    const n0 = EC.state.layout.walls.length;
+    const len0 = len(w);
+    const ok = EC.editor.stretchWall(id, 2, w.x1, w.z1);
+    if (ok !== false) out.problems.push('stretchWall onto the other endpoint returned ' + ok);
+    if (EC.state.layout.walls.length !== n0 || Math.abs(len(get(id)) - len0) > 1e-9) out.problems.push('rejected stretch changed the layout');
+
+    if (EC.editor.deleteWall(id) !== true || EC.state.layout.walls.length !== n0 - 1 || get(id)) out.problems.push('deleteWall did not remove exactly one wall');
+    if (EC.editor.deleteWall('no-such-wall') !== false) out.problems.push('deleteWall(unknown) did not return false');
+
+    const n1 = EC.state.layout.walls.length;
+    const before = new Set(EC.state.layout.walls.map((x) => x.id));
+    if (EC.editor.addWall('s2', 30, 3) !== true) out.problems.push('addWall did not return true');
+    const added = EC.state.layout.walls.filter((x) => !before.has(x.id));
+    if (EC.state.layout.walls.length !== n1 + 1 || added.length !== 1) out.problems.push('addWall did not add exactly one wall');
+    else if (Math.abs(len(added[0]) - 3) > 1e-9) out.problems.push('added wall length ' + len(added[0]) + ' != 3');
+
+    if (EC.editor.rotateWall('s3-w1', 90) !== true) out.problems.push('rotateWall(90) returned false');
+    if (EC.editor.rotateWall('no-such-wall', 15) !== false) out.problems.push('rotateWall(unknown) did not return false');
+
+    let meshes = 0;
+    EC.api.root.stands.traverse((o) => { if (o.isMesh && o.userData.kind === 'standWall') meshes++; });
+    if (meshes !== EC.state.layout.walls.length) out.problems.push('meshes ' + meshes + ' != walls ' + EC.state.layout.walls.length + ' after API edits (rebuild not called?)');
+    return out;
+  });
+  problems.push(...r.problems);
+
+  // ---- tool UI ----
+  await fresh();
+  await page.evaluate(() => window.EC.setMode('walk'));
+  let s = await info();
+  if (s.toolVisible) problems.push('"Pareti" visible in walk mode');
+  // Click "Dall'alto" twice: the second click resets the earlier pan/zoom.
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]');
+  s = await info();
+  if (!s.toolVisible) problems.push('"Pareti" not visible in top view');
+  if (s.toolActive || s.panelVisible) problems.push('wall tool active before "Pareti" was clicked');
+  await page.click('#toolbar [data-tool="walls"]');
+  s = await info();
+  if (!s.toolActive || !s.panelVisible) problems.push('"Pareti" did not activate the tool and show its panel');
+
+  // Panning on empty floor still works with the tool active.
+  const c0 = s.centre;
+  await drag({ x: 640, y: 40 }, 40, 0);
+  s = await info();
+  if (!(s.centre.x < c0.x - 0.5)) problems.push('drag on empty floor did not pan with the tool active');
+  if (s.selection !== null) problems.push('drag on empty floor selected something: ' + JSON.stringify(s.selection));
+  await page.click('#toolbar [data-mode="top"]'); // reset view
+
+  // Zoom towards the wall so the 5 cm panel spans a few pixels.
+  const target = 's5-w2';
+  let w0 = await wall(target);
+  let mid = await screenOf((w0.x1 + w0.x2) / 2, (w0.z1 + w0.z2) / 2);
+  await page.mouse.move(mid.x, mid.y);
+  await page.mouse.wheel(0, -400);
+  await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(50);
+  mid = await screenOf((w0.x1 + w0.x2) / 2, (w0.z1 + w0.z2) / 2);
+  const pick = await page.evaluate(([x, y]) => window.EC.editor.pickAt(x, y), [mid.x, mid.y]);
+  if (!pick || pick.wallId !== target || pick.via !== 'raycast') problems.push('pickAt the wall midpoint (under its lantern) did not raycast the wall: ' + JSON.stringify(pick));
+
+  // Real mouse drag of the wall body.
+  s = await info();
+  const centreBefore = s.centre;
+  const DX = 80;
+  await drag(mid, DX, 0);
+  s = await info();
+  const w1 = await wall(target);
+  const expect = DX / s.pxPerM;
+  if (!s.selection || s.selection.id !== target) problems.push('dragging the wall did not select it: ' + JSON.stringify(s.selection));
+  if (!(Math.abs(w1.x1 - w0.x1 - expect) <= 0.15 && Math.abs(w1.x2 - w0.x2 - expect) <= 0.15)) problems.push('wall drag moved x by ' + (w1.x1 - w0.x1) + ', expected about ' + expect.toFixed(2));
+  if (Math.abs(w1.z1 - w0.z1) > 0.051 || Math.abs(w1.z2 - w0.z2) > 0.051) problems.push('wall drag moved z: ' + JSON.stringify([w0, w1]));
+  if (Math.abs(w1.len - w0.len) > 1e-9) problems.push('wall drag changed the length');
+  if (Math.abs(s.centre.x - centreBefore.x) > 1e-9 || Math.abs(s.centre.z - centreBefore.z) > 1e-9) problems.push('top view panned while dragging a wall: ' + JSON.stringify([centreBefore, s.centre]));
+  if (s.meshes !== s.count) problems.push('selection overlay counted as wall meshes: ' + s.meshes + ' != ' + s.count);
+  console.log('editor drag: ' + target + ' x ' + w0.x1 + ' -> ' + w1.x1 + ' (expected +' + expect.toFixed(2) + '), view centre unchanged');
+  await page.screenshot({ path: editPath });
+  console.log('editor (selected wall with handles): ' + editPath);
+
+  // Drag the endpoint-2 handle down: the wall gets longer, endpoint 1 stays.
+  const e2 = await screenOf(w1.x2, w1.z2);
+  await drag(e2, 0, 60);
+  const w2 = await wall(target);
+  s = await info();
+  if (!(w2.z2 > w1.z2 + 0.5) || w2.x1 !== w1.x1 || w2.z1 !== w1.z1) problems.push('endpoint handle drag did not stretch: ' + JSON.stringify([w1, w2]));
+  if (Math.abs(s.centre.x - centreBefore.x) > 1e-9) problems.push('top view panned while stretching');
+
+  // Rotate handle drag: the wall turns, in 15 degree steps (snap on).
+  const rot = await page.evaluate(() => window.EC.editor.handleScreenPositions());
+  if (!rot || !rot.rotate) problems.push('no rotate handle position');
+  else {
+    const ang = (w) => Math.atan2(w.z2 - w.z1, w.x2 - w.x1) * 180 / Math.PI;
+    const a0 = ang(w2);
+    const ctr = await screenOf((w2.x1 + w2.x2) / 2, (w2.z1 + w2.z2) / 2);
+    // Swing the handle a quarter turn around the centre.
+    const vx = rot.rotate.x - ctr.x;
+    const vy = rot.rotate.y - ctr.y;
+    await drag(rot.rotate, (-vy) - vx, vx - vy);
+    const w3 = await wall(target);
+    const d = Math.abs(((ang(w3) - a0) % 180 + 180) % 180);
+    if (!(d > 80 && d < 100)) problems.push('rotate handle quarter turn rotated by ' + d + ' degrees');
+  }
+
+  // R key: +15 degrees about the centre.
+  const wr0 = await wall(target);
+  await page.keyboard.press('KeyR');
+  const wr1 = await wall(target);
+  const turn = (Math.atan2(wr1.z2 - wr1.z1, wr1.x2 - wr1.x1) - Math.atan2(wr0.z2 - wr0.z1, wr0.x2 - wr0.x1)) * 180 / Math.PI;
+  const turnN = ((turn % 360) + 540) % 360 - 180;
+  if (!(Math.abs(Math.abs(turnN) - 15) < 2.5)) problems.push('R rotated by ' + turnN + ' degrees, expected 15');
+
+  // Snap checkbox drives EC.state.snapOn.
+  await page.click('#snap-toggle');
+  s = await info();
+  if (s.snapOn !== false) problems.push('"Snap" checkbox did not turn snapping off');
+  await page.click('#snap-toggle');
+  s = await info();
+  if (s.snapOn !== true) problems.push('"Snap" checkbox did not turn snapping back on');
+
+  // Canc / Delete removes the selected wall.
+  const n0 = s.count;
+  await page.keyboard.press('Delete');
+  s = await info();
+  if (s.count !== n0 - 1 || (await wall(target))) problems.push('Delete did not remove the selected wall');
+  if (s.selection !== null) problems.push('selection not cleared after delete');
+
+  // "Aggiungi parete": 3 m wall at the view centre, selected.
+  await page.click('#add-wall');
+  s = await info();
+  const added = s.selection && (await wall(s.selection.id));
+  if (s.count !== n0 || !added) problems.push('"Aggiungi parete" did not add and select a wall');
+  else {
+    if (Math.abs(added.len - 3) > 1e-9) problems.push('added wall length ' + added.len + ' != 3');
+    if (Math.hypot((added.x1 + added.x2) / 2 - s.centre.x, (added.z1 + added.z2) / 2 - s.centre.z) > 0.2) problems.push('added wall not at the view centre');
+  }
+  await page.screenshot({ path: editAfterPath });
+  console.log('editor (after stretch/rotate/delete/add): ' + editAfterPath);
+
+  // Walk mode hides the tool and ignores editor keys.
+  await page.evaluate(() => window.EC.setMode('walk'));
+  s = await info();
+  if (s.toolVisible || s.panelVisible) problems.push('wall tool still visible in walk mode');
+  const nw = s.count;
+  await page.keyboard.press('Delete');
+  if ((await info()).count !== nw) problems.push('Delete removed a wall in walk mode');
+
+  // The layout must still be valid.
+  const v = await page.evaluate(() => {
+    const EC = window.EC;
+    const H = EC.CONFIG.hall;
+    const bad = EC.state.layout.walls.filter((w) => EC.isDegenerate(w) || ![w.x1, w.x2].every((x) => x >= 0 && x <= H.length) || ![w.z1, w.z2].every((z) => z >= 0 && z <= H.width));
+    return { ok: EC.parseLayout(EC.serialize(EC.state.layout)).ok, bad: bad.length };
+  });
+  if (!v.ok || v.bad) problems.push('layout invalid after editing: ' + JSON.stringify(v));
+  for (const p of problems) fail(p);
 }
 
 async function main() {
@@ -259,7 +491,10 @@ async function main() {
         }
         if (c.rods.length !== 8) out.problems.push(tag + ': expected 8 rod meshes, got ' + c.rods.length);
         for (const r of c.rods) {
-          if (Math.abs(r.position.y - 2.5) > 1e-6) { out.problems.push(tag + ': rod at y=' + r.position.y + ' != 2.5'); break; }
+          // Rods sit ON the wall tops: centre lifted by the radius (~0.03 m).
+          const rr = r.geometry.parameters.radiusTop;
+          if (!(rr >= 0.025 && rr <= 0.04)) { out.problems.push(tag + ': rod radius ' + rr + ' not about 0.03'); break; }
+          if (Math.abs(r.position.y - rr - C.wallHeight) > 1e-6) { out.problems.push(tag + ': rod at y=' + r.position.y + ' does not sit on the wall top'); break; }
         }
         const lit = new Set(c.lanterns.map((o) => o.userData.standId));
         for (const w of st.layout.walls) {
@@ -347,6 +582,7 @@ async function main() {
       await page.evaluate(() => window.__restoreView());
       console.log('stands view: ' + standsPath);
       await checkNavigation(page);
+      await checkEditor(page);
     }
     console.log('scene: walls=' + report.walls + ' standWalls=' + report.standWalls + ' rods=' + report.rods +
       ' lanterns=' + report.lanterns + ' memory=' + JSON.stringify(report.memory) + ' camera=' + JSON.stringify(report.camera));

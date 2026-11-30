@@ -56,7 +56,7 @@ test('exactly 3 exits: two on z=0 near the corners, one on z=19.5 near the bar',
 });
 
 test('bar sits at x=60 on the z=19.5 side, clear of the bar exit opening', () => {
-  assert.deepEqual(CONFIG.bar, { x: 60, z: 18.5 });
+  assert.deepEqual(CONFIG.bar, { x: 60, z: 18.5, w: 3, d: 1 });
   const barExit = CONFIG.exits.find((e) => e.z === 19.5);
   assert.ok(CONFIG.bar.x - barExit.x >= barExit.width / 2 + 1, 'bar stands in front of the bar exit');
 });
@@ -71,6 +71,19 @@ test('two WCs on the z=19.5 side at x about 2 and 68, each with a main board nea
     const near = CONFIG.mainBoards.some((b) => Math.hypot(b.x - wc.x, b.z - wc.z) <= 4);
     assert.ok(near, `no main board near WC ${wc.id}`);
   }
+});
+
+test('WC and bar footprints live in CONFIG (WC 3 x 2, bar 3 x 1) and stay inside the hall', () => {
+  for (const b of [...CONFIG.wcs, CONFIG.bar]) {
+    assert.ok(b.x - b.w / 2 >= 0 && b.x + b.w / 2 <= CONFIG.hall.length, 'x span inside the hall');
+    assert.ok(b.z - b.d / 2 >= 0 && b.z + b.d / 2 <= CONFIG.hall.width, 'z span inside the hall');
+  }
+  for (const wc of CONFIG.wcs) {
+    assert.equal(wc.w, 3);
+    assert.equal(wc.d, 2);
+  }
+  assert.equal(CONFIG.bar.w, 3);
+  assert.equal(CONFIG.bar.d, 1);
 });
 
 test('main boards have kind main, standId null, boardSize dims and avoid the bar exit', () => {
