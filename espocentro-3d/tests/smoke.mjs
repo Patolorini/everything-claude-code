@@ -4,7 +4,10 @@
 // any console error or page error, checks the scene contract (EC.api, exit
 // openings of exit.width in the walls, WC and bar blocks), the stand contract
 // (EC.state, 36 stand wall panels, 8 rods, lanterns per stand, leak-free
-// EC.rebuild()) and saves screenshots to SMOKE_OUT_DIR (default: os.tmpdir()).
+// EC.rebuild()), the navigation contract (EC.setMode walk/top, toolbar state,
+// ceiling hidden from above, drag pan, wheel and touch-pinch zoom, no leaked
+// requestAnimationFrame loops) and saves screenshots to SMOKE_OUT_DIR
+// (default: os.tmpdir()).
 //
 // Run: node espocentro-3d/tests/smoke.mjs
 import { createRequire } from 'node:module';
@@ -22,10 +25,124 @@ const outDir = process.env.SMOKE_OUT_DIR || os.tmpdir();
 const shotPath = path.join(outDir, 'espocentro-smoke.png');
 const overviewPath = path.join(outDir, 'espocentro-smoke-overview.png');
 const standsPath = path.join(outDir, 'espocentro-smoke-stands.png');
+const topPath = path.join(outDir, 'espocentro-smoke-top.png');
+const walkPath = path.join(outDir, 'espocentro-smoke-walk.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
   process.exitCode = 1;
+}
+
+// ---- navigation (Task 6) ----------------------------------------------------
+async function checkNavigation(page) {
+  const navProblems = [];
+  const state = () => page.evaluate(() => {
+    const EC = window.EC;
+    const cam = EC.getActiveCamera();
+    const t = EC.nav.topCamera;
+    const hiddenKinds = ['ceiling', 'beam', 'lightStrip'];
+    const vis = [];
+    EC.api.root.hall.traverse((o) => { if (hiddenKinds.includes(o.userData.kind)) vis.push(o.visible); });
+    const btn = (m) => document.querySelector('#toolbar [data-mode="' + m + '"]');
+    return {
+      mode: EC.mode,
+      ortho: !!cam.isOrthographicCamera,
+      pos: { x: cam.position.x, y: cam.position.y, z: cam.position.z },
+      topSpan: t.right - t.left,
+      topCentre: { x: t.position.x, z: t.position.z },
+      ceilingVisible: vis.length ? vis.every(Boolean) : null,
+      ceilingHidden: vis.length ? vis.every((v) => !v) : null,
+      walkActive: btn('walk').classList.contains('active') && btn('walk').getAttribute('aria-pressed') === 'true',
+      topActive: btn('top').classList.contains('active') && btn('top').getAttribute('aria-pressed') === 'true',
+      loop: EC.nav.loopRunning(),
+      raf: window.__raf
+    };
+  });
+
+  // Top view
+  await page.evaluate(() => window.EC.setMode('top'));
+  let s = await state();
+  if (s.mode !== 'top') navProblems.push('setMode(top): EC.mode=' + s.mode);
+  if (!s.ortho) navProblems.push('top view camera is not orthographic');
+  if (!s.ceilingHidden) navProblems.push('ceiling/beams/strips visible in top view');
+  if (!s.topActive || s.walkActive) navProblems.push('toolbar does not mark "Dall\'alto" as active');
+  await page.screenshot({ path: topPath });
+  console.log('top view: ' + topPath);
+
+  // Drag pans: dragging right/down moves the camera centre left/up (-x, -z).
+  const before = s;
+  await page.mouse.move(640, 360);
+  await page.mouse.down();
+  await page.mouse.move(700, 380, { steps: 4 });
+  await page.mouse.move(740, 400, { steps: 4 });
+  await page.mouse.up();
+  s = await state();
+  if (!(s.topCentre.x < before.topCentre.x - 1 && s.topCentre.z < before.topCentre.z - 0.3)) navProblems.push('drag did not pan the top view: ' + JSON.stringify([before.topCentre, s.topCentre]));
+
+  // Wheel zooms in (smaller visible span).
+  const spanBefore = s.topSpan;
+  await page.mouse.move(640, 360);
+  await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(50);
+  s = await state();
+  if (!(s.topSpan < spanBefore * 0.9)) navProblems.push('wheel did not zoom in: span ' + spanBefore + ' -> ' + s.topSpan);
+
+  // Two-finger touch pinch (synthetic pointer events) zooms in further.
+  const spanPinch = s.topSpan;
+  await page.evaluate(() => {
+    const c = document.getElementById('view');
+    const ev = (type, id, x, y) => c.dispatchEvent(new PointerEvent(type, {
+      pointerId: id, pointerType: 'touch', isPrimary: id === 11, clientX: x, clientY: y, bubbles: true, cancelable: true
+    }));
+    ev('pointerdown', 11, 540, 360);
+    ev('pointerdown', 12, 740, 360);
+    for (let i = 1; i <= 5; i++) { ev('pointermove', 11, 540 - i * 20, 360); ev('pointermove', 12, 740 + i * 20, 360); }
+    ev('pointerup', 11, 440, 360);
+    ev('pointerup', 12, 840, 360);
+  });
+  s = await state();
+  if (!(s.topSpan < spanPinch * 0.75)) navProblems.push('pinch did not zoom in: span ' + spanPinch + ' -> ' + s.topSpan);
+
+  // Mode switching must not leave rAF loops behind.
+  await page.evaluate(() => { for (let i = 0; i < 5; i++) { window.EC.setMode('walk'); window.EC.setMode('top'); } });
+  const raf0 = (await state()).raf;
+  await page.waitForTimeout(500);
+  s = await state();
+  if (s.loop) navProblems.push('render loop still running in top view');
+  if (s.raf - raf0 > 2) navProblems.push('requestAnimationFrame keeps firing while idle: ' + (s.raf - raf0) + ' calls in 500 ms');
+
+  // Walk mode
+  await page.evaluate(() => window.EC.setMode('walk'));
+  s = await state();
+  const start = await page.evaluate(() => window.EC.nav.start);
+  if (s.mode !== 'walk' || s.ortho) navProblems.push('setMode(walk) did not switch to the perspective camera');
+  if (Math.abs(s.pos.y - 1.7) > 1e-6) navProblems.push('walk eye height ' + s.pos.y + ' != 1.7');
+  if (Math.abs(s.pos.x - start.x) > 1e-6 || Math.abs(s.pos.z - start.z) > 1e-6) navProblems.push('walk camera not at the start ' + JSON.stringify(start) + ': ' + JSON.stringify(s.pos));
+  if (!s.ceilingVisible) navProblems.push('ceiling not restored in walk mode');
+  if (!s.walkActive || s.topActive) navProblems.push('toolbar does not mark "Cammina" as active');
+  const bad = await page.evaluate(() => { try { window.EC.setMode('fly'); return 'no throw'; } catch (e) { return window.EC.mode; } });
+  if (bad !== 'walk') navProblems.push('setMode(fly) should throw and keep the mode: ' + bad);
+  await page.screenshot({ path: walkPath });
+  console.log('walk view: ' + walkPath);
+
+  // Best effort: real pointer lock + W key (headless may refuse the lock).
+  await page.mouse.click(640, 360);
+  await page.waitForTimeout(150);
+  if (await page.evaluate(() => window.EC.nav.isLocked())) {
+    const p0 = (await state()).pos;
+    await page.keyboard.down('KeyW');
+    await page.waitForTimeout(400);
+    await page.keyboard.up('KeyW');
+    const p1 = (await state()).pos;
+    if (!(p1.z > p0.z + 0.3)) navProblems.push('W did not walk forward (+Z): ' + JSON.stringify([p0, p1]));
+    await page.evaluate(() => document.exitPointerLock());
+    await page.waitForTimeout(100);
+    if ((await state()).loop) navProblems.push('loop still running after pointer lock was released');
+    console.log('walk: pointer lock ok, W moved z ' + p0.z.toFixed(2) + ' -> ' + p1.z.toFixed(2));
+  } else {
+    console.log('walk: pointer lock not granted in this browser; keyboard walk not exercised');
+  }
+  for (const p of navProblems) fail(p);
 }
 
 async function main() {
@@ -42,9 +159,19 @@ async function main() {
     const page = await context.newPage();
     page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
     page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+    // Count requestAnimationFrame calls to prove mode switches do not leak loops.
+    await page.addInitScript(() => {
+      window.__raf = 0;
+      const raf = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (cb) => { window.__raf++; return raf(cb); };
+    });
 
     await page.goto(pathToFileURL(indexPath).href);
     await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+    // Run the scene checks in top view: the fitted overhead camera sees every
+    // stand panel, rod and lantern, so the rebuild GPU-leak check counts them
+    // all. EC.api.camera stays the walk camera in any mode.
+    await page.evaluate(() => window.EC.setMode('top'));
 
     const report = await page.evaluate(() => {
       const EC = window.EC;
@@ -169,6 +296,8 @@ async function main() {
 
     // Top-down overview (ceiling hidden) to eyeball proportions, exits, WCs.
     if (!report.problems.length) {
+      // The overview and stands shots move EC.api.camera: render it (walk mode).
+      await page.evaluate(() => window.EC.setMode('walk'));
       await page.evaluate(() => {
         const api = window.EC.api;
         const C = window.EC.CONFIG;
@@ -217,6 +346,7 @@ async function main() {
       await page.screenshot({ path: standsPath });
       await page.evaluate(() => window.__restoreView());
       console.log('stands view: ' + standsPath);
+      await checkNavigation(page);
     }
     console.log('scene: walls=' + report.walls + ' standWalls=' + report.standWalls + ' rods=' + report.rods +
       ' lanterns=' + report.lanterns + ' memory=' + JSON.stringify(report.memory) + ' camera=' + JSON.stringify(report.camera));
