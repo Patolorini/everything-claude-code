@@ -2,16 +2,17 @@
  * Espocentro Padiglione A - static Three.js scene of the empty hall.
  *
  * EC.createScene(canvas) -> {scene, camera, renderer, root, render}
- * - root = {hall, stands, rods, boards}: THREE.Group containers. hall holds the
- *   fixed building (floor, brick walls with exit openings, ceiling, beams,
- *   light strips, exit signs, WC doors and the bar block); the other three
- *   start empty and are filled by later tasks.
+ * - root = {hall, stands, rods, boards, cables}: THREE.Group containers. hall
+ *   holds the fixed building (floor, brick walls with exit openings, ceiling,
+ *   beams, light strips, exit signs, WC doors and the bar block); the others
+ *   start empty and are filled by stands.js rebuild (cables: the power
+ *   network, see power.js).
  * - Tags in userData.kind for queries/tests: 'wall' (every brick wall mesh,
  *   lintels included), 'exitSign' (one group per exit), 'wcDoor' (the door
  *   leaf mesh of each WC, userData.wcId), 'bar' (one group at CONFIG.bar).
  * - Every structural colour is a neutral grey (R = G = B) from PALETTE, the
- *   canvas textures included; only the electrical boards (stands.js) and the
- *   warning markers (warnings.js) are coloured.
+ *   canvas textures included; only the electrical boards, their LEDs and the
+ *   cables (stands.js) and the warning markers (warnings.js) are coloured.
  * - WC doors: wcDoorRect(wc, cfg) -> {x, x0, x1, y0, y1, w, h, z, side} is the
  *   closed door of a WC on the inner face of the z = hall.width wall, centred
  *   on wc.x, CONFIG.wcDoor sized (pure, Node and browser). The door is drawn
@@ -213,13 +214,15 @@
       hall: new THREE.Group(),
       stands: new THREE.Group(),
       rods: new THREE.Group(),
-      boards: new THREE.Group()
+      boards: new THREE.Group(),
+      cables: new THREE.Group()
     };
     root.hall.name = 'hall';
     root.stands.name = 'stands';
     root.rods.name = 'rods';
     root.boards.name = 'boards';
-    scene.add(root.hall, root.stands, root.rods, root.boards);
+    root.cables.name = 'cables';
+    scene.add(root.hall, root.stands, root.rods, root.boards, root.cables);
 
     // ---- textures -------------------------------------------------------
     var brickBase = new THREE.CanvasTexture(brickCanvas());

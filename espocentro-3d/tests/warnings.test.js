@@ -121,3 +121,19 @@ test('warningText for a narrow passage says "Passaggio < 1,2 m" with the measure
   assert.equal(W.warningText({ kind: 'gap', standIds: ['s1', 's2'], x: 0, z: 0, value: 0 }, 1.5),
     'Passaggio < 1,5 m: 0,00 m tra s1 e s2');
 });
+
+// ---- power warnings ------------------------------------------------------------
+
+test('powerWarnings lists every unpowered stand board (informational)', () => {
+  const P = require(path.join(__dirname, '../js/power.js'));
+  const base = initialLayout();
+  assert.deepEqual(W.powerWarnings(base), [], 'the initial layout has no stand boards: no lines');
+  const sb = (id, x) => ({ id, standId: 's1', kind: 'stand', x, z: 9, rot: 0, w: 0.6, d: 0.3, h: 1.2 });
+  let l = Object.assign({}, base, { boards: base.boards.concat([sb('s1-b1', 7), sb('s1-b2', 8)]) });
+  l = P.addCable(l, 'main-1', 's1-b1').layout;
+  const out = W.powerWarnings(l);
+  assert.deepEqual(out, [{ kind: 'unpowered', boardId: 's1-b2', blocking: false }]);
+  assert.equal(W.warningText(out[0], CONFIG.minGap), 'Quadretto non alimentato: s1-b2');
+  // Blocking warnings (exits, gaps) are unaffected by boards.
+  assert.deepEqual(W.displayWarnings(l.walls, CONFIG.exits, CONFIG.minGap), []);
+});

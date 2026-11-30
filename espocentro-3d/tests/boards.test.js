@@ -359,3 +359,42 @@ test('reassignStand returns null when nothing changes: same stand, no stand, mai
   assert.equal(core.reassignStand(main.layout, 'main-1'), null, 'main boards keep standId null');
   assert.equal(core.reassignStand(layout, 'nope'), null);
 });
+
+// ---- cables (power network) -------------------------------------------------------
+
+test('remove deletes the cables of the board; the downstream board switches off', () => {
+  const P = require(path.join(__dirname, '../js/power.js'));
+  let l = initialLayout();
+  const a = core.add(l, 's1', 7, 9);
+  l = a.layout;
+  const b = core.add(l, 's2', 14, 9);
+  l = b.layout;
+  l = P.addCable(l, 'main-1', a.boardId).layout;
+  l = P.addCable(l, a.boardId, b.boardId).layout;
+  assert.equal(P.computePower(l).powered.length, 4);
+  const before = JSON.stringify(l);
+  const r = core.remove(l, a.boardId);
+  assert.equal(JSON.stringify(l), before, 'input not mutated');
+  assert.deepEqual(r.layout.cables, []);
+  assert.deepEqual(P.computePower(r.layout).powered.sort(), ['main-1', 'main-2']);
+  assert.ok(parseLayout(serialize(r.layout)).ok);
+  // A layout without cables gets no cables key from remove.
+  const plain = core.add(initialLayout(), 's1', 7, 9);
+  assert.equal('cables' in core.remove(plain.layout, plain.boardId).layout, false);
+});
+
+test('moving, rotating, resizing and re-assigning a board keep its cables', () => {
+  const P = require(path.join(__dirname, '../js/power.js'));
+  let l = initialLayout();
+  const a = core.add(l, 's1', 7, 9);
+  l = P.addCable(a.layout, 'main-1', a.boardId).layout;
+  const cables = l.cables;
+  let m = core.move(l, a.boardId, 14.5, 9.8);
+  assert.deepEqual(m.layout.cables, cables);
+  const re = core.reassignStand(m.layout, a.boardId);
+  assert.equal(find(re.layout, a.boardId).standId, 's2');
+  assert.deepEqual(re.layout.cables, cables);
+  assert.deepEqual(core.rotate(re.layout, a.boardId).layout.cables, cables);
+  assert.deepEqual(core.setSize(re.layout, a.boardId, 1, 1, 1).layout.cables, cables);
+  assert.deepEqual(P.computePower(re.layout).feeder[a.boardId], 'main-1');
+});

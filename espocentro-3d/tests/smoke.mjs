@@ -20,8 +20,12 @@
 // narrow passage deduped per stand pair, leak-free markers), save/load (failed
 // loads never half-apply, errors as plain text, Salva/Carica/Scarica/Ripristina,
 // silent autosave and boot restore, throwing localStorage -> download), the
-// grayscale structure (every non-board, non-warning material and canvas
-// texture is neutral grey; main boards blue, stand boards orange) and
+// power network ("Cavi" tool: real mouse drags create cables, LEDs light up
+// along a chain, click + Canc / "Elimina cavo" remove a cable, unpowered
+// boards listed as informational warnings, leak-free rebuild with cables),
+// the grayscale structure (every material and canvas texture except boards,
+// board LEDs, cables and warnings is neutral grey; main boards blue, stand
+// boards orange) and
 // saves screenshots to SMOKE_OUT_DIR
 // (default: os.tmpdir()).
 //
@@ -52,6 +56,8 @@ const greyTopPath = path.join(outDir, 'espocentro-grey-top.png');
 const greyWalkPath = path.join(outDir, 'espocentro-grey-walk.png');
 const wcDoorPath = path.join(outDir, 'espocentro-wc-door.png');
 const jointsPath = path.join(outDir, 'espocentro-joints-top.png');
+const cablesTopPath = path.join(outDir, 'espocentro-cables-top.png');
+const cablesWalkPath = path.join(outDir, 'espocentro-cables-walk.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -1438,8 +1444,9 @@ async function checkGrayscaleAndWcDoors(page) {
     const EC = window.EC;
     EC.files.reset(true);
     EC.setMode('top');
-    EC.editor.addBoard('s1', 6.6, 8.0);
+    const fed = EC.editor.addBoard('s1', 6.6, 8.0);
     EC.editor.addBoard('s1', 8.9, 11.5);
+    EC.editor.addCable('main-1', fed); // a live cable and lit LEDs: exempt ('cable', 'boardLed'), nothing else
     EC.editor.addBoard('s2', 13.4, 5.6); // in the aisle in front of s2: seen from the walk view
     const id = EC.editor.addBoard('s5', 34.0, 7.6);
     EC.editor.setBoardsActive(true);
@@ -1450,7 +1457,7 @@ async function checkGrayscaleAndWcDoors(page) {
     const EC = window.EC;
     const api = EC.api;
     const out = { problems: [], meshes: 0, canvases: 0, pixels: 0, skipped: {}, boards: { main: 0, stand: 0 } };
-    const SKIP = ['board', 'boardOverlay', 'warningMarker', 'warningsOverlay'];
+    const SKIP = ['board', 'boardLed', 'cable', 'boardOverlay', 'warningMarker', 'warningsOverlay'];
     const skipKind = (o) => { for (let p = o; p; p = p.parent) if (SKIP.includes(p.userData && p.userData.kind)) return p.userData.kind; return null; };
     const hex = (c) => c.getHex().toString(16).padStart(6, '0');
     const grey = (c) => Math.abs(c.r - c.g) < 1e-6 && Math.abs(c.g - c.b) < 1e-6;
@@ -1558,6 +1565,303 @@ async function checkGrayscaleAndWcDoors(page) {
   });
   await page.screenshot({ path: wcDoorPath });
   console.log('WC door view: ' + wcDoorPath);
+  for (const p of problems) fail(p);
+}
+
+// ---- power network: "Cavi" tool, cables, LEDs (2026-11-30) -------------------
+async function checkCables(page) {
+  const problems = [];
+  const have = await page.evaluate(() => {
+    const e = window.EC.editor;
+    return {
+      api: !!e && ['addCable', 'removeCable', 'selectCable', 'isCablesActive', 'setCablesActive'].every((k) => typeof e[k] === 'function'),
+      compute: !!window.EC.power && typeof window.EC.power.compute === 'function',
+      ui: ['#toolbar [data-tool="cables"]', '#cables-panel', '#delete-cable', '#cable-status', '#cable-list', '#power-list', '#board-power']
+        .filter((s) => !document.querySelector(s))
+    };
+  });
+  if (!have.api) fail('EC.editor cable API missing (addCable, removeCable, selectCable, isCablesActive, setCablesActive)');
+  if (!have.compute) fail('EC.power.compute is not a function');
+  if (have.ui.length) fail('missing cable UI elements: ' + have.ui.join(', '));
+  if (!have.api || !have.compute || have.ui.length) return;
+
+  const vis = (sel) => page.evaluate((s) => { const el = document.querySelector(s); if (!el || el.hidden) return false; const r = el.getBoundingClientRect(); return getComputedStyle(el).display !== 'none' && r.width > 0 && r.height > 0; }, sel);
+  const screenOf = (x, z, y) => page.evaluate(([px, pz, py]) => {
+    const v = new THREE.Vector3(px, py, pz).project(window.EC.getActiveCamera());
+    const r = document.getElementById('view').getBoundingClientRect();
+    return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+  }, [x, z, y === undefined ? 0 : y]);
+  const boardAt = async (id) => {
+    const b = await page.evaluate((bid) => window.EC.state.layout.boards.find((x) => x.id === bid), id);
+    return screenOf(b.x, b.z, b.h);
+  };
+  // LED and cable meshes as they are drawn now.
+  const look = () => page.evaluate(() => {
+    const EC = window.EC;
+    const leds = {};
+    const cables = {};
+    EC.api.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.userData.kind === 'boardLed') leds[o.userData.boardId] = { color: o.material.color.getHex(), emissive: o.material.emissive ? o.material.emissive.getHex() : 0, y: o.position.y };
+      if (o.userData.kind === 'cable') cables[o.userData.cableId] = { color: o.material.color.getHex(), emissive: o.material.emissive ? o.material.emissive.getHex() : 0, y: o.position.y, r: o.geometry.parameters.radiusTop, len: o.geometry.parameters.height };
+    });
+    const t = EC.nav.topCamera;
+    return {
+      leds, cables,
+      layoutCables: (EC.state.layout.cables || []).map((c) => Object.assign({}, c)),
+      powered: EC.power.compute().powered,
+      selection: EC.state.selection,
+      status: document.getElementById('cable-status').textContent,
+      statusChildren: document.getElementById('cable-status').children.length,
+      cableList: Array.from(document.querySelectorAll('#cable-list li')).map((li) => li.textContent),
+      powerList: Array.from(document.querySelectorAll('#power-list li')).map((li) => li.textContent),
+      warnings: Array.from(document.querySelectorAll('#warnings-list li')).map((li) => li.textContent),
+      warningsCount: document.getElementById('warnings-count').textContent,
+      markers: EC.api.scene.getObjectByName('warningsOverlay').children.length,
+      centre: { x: t.position.x, z: t.position.z },
+      active: EC.editor.isCablesActive(),
+      walls: EC.editor.isActive(),
+      boards: EC.editor.isBoardsActive()
+    };
+  });
+  const rgb = (h) => [(h >> 16) & 255, (h >> 8) & 255, h & 255];
+  const isGreen = (h) => { const [r, g, b] = rgb(h); return g >= 150 && g - Math.max(r, b) >= 80; };
+  const isYellow = (h) => { const [r, g, b] = rgb(h); return r >= 200 && g >= 170 && b <= 90; };
+  const isDarkBrown = (h) => { const [r, g, b] = rgb(h); return r < 140 && r > g && g >= b && r - b >= 30; };
+  const ledOn = (s, id) => !!s.leds[id] && isGreen(s.leds[id].color) && isGreen(s.leds[id].emissive);
+  const ledOff = (s, id) => !!s.leds[id] && !isGreen(s.leds[id].color) && !isGreen(s.leds[id].emissive);
+
+  // ---- tool button: top view only, exclusive with Pareti and Quadretti ----
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.files.reset(true);
+    EC.setMode('walk');
+  });
+  if (await vis('#toolbar [data-tool="cables"]')) problems.push('"Cavi" visible in walk mode');
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]'); // second click: the fitted view
+  if (!(await vis('#toolbar [data-tool="cables"]'))) problems.push('"Cavi" not visible in top view');
+  if (await vis('#cables-panel')) problems.push('cables panel visible before "Cavi" is clicked');
+  await page.click('#toolbar [data-tool="walls"]');
+  await page.click('#toolbar [data-tool="cables"]');
+  let s = await look();
+  if (!s.active || s.walls || s.boards || !(await vis('#cables-panel'))) problems.push('"Cavi" did not take over from "Pareti": ' + JSON.stringify({ a: s.active, w: s.walls, b: s.boards }));
+  await page.click('#toolbar [data-tool="boards"]');
+  s = await look();
+  if (s.active || !s.boards) problems.push('"Quadretti" did not take over from "Cavi"');
+  await page.click('#toolbar [data-tool="cables"]');
+  s = await look();
+  if (!s.active || s.boards) problems.push('"Cavi" did not take over from "Quadretti"');
+  await page.click('#toolbar [data-tool="walls"]');
+  s = await look();
+  if (s.active || !s.walls) problems.push('"Pareti" did not take over from "Cavi"');
+  await page.click('#toolbar [data-tool="cables"]');
+  const again = await page.evaluate(() => window.EC.initCables(document.getElementById('view'), document.getElementById('toolbar')) === window.EC.editor);
+  if (!again) problems.push('initCables called twice did not return the existing EC.editor');
+
+  // ---- three stand boards: A in s9, B in s8, C alone in s7 (right half of the
+  // plan: the side panel at the bottom left grows with the warnings) ----
+  const ids = await page.evaluate(() => {
+    const EC = window.EC;
+    return { a: EC.editor.addBoard('s9', 62.1, 9.8), b: EC.editor.addBoard('s8', 55.3, 9.8), c: EC.editor.addBoard('s7', 48.5, 9.8) };
+  });
+  if (!ids.a || !ids.b || !ids.c) { fail('test setup: addBoard failed ' + JSON.stringify(ids)); return; }
+  s = await look();
+  for (const id of [ids.a, ids.b, ids.c]) if (!ledOff(s, id)) problems.push('LED of unconnected ' + id + ' is not off: ' + JSON.stringify(s.leds[id]));
+  for (const id of ['main-1', 'main-2']) if (!ledOn(s, id)) problems.push('LED of main board ' + id + ' is not lit: ' + JSON.stringify(s.leds[id]));
+  if (s.leds[ids.a] && !(s.leds[ids.a].y > 1.2)) problems.push('LED not on top of the board: y=' + s.leds[ids.a].y);
+  const unp = s.warnings.filter((t) => t.startsWith('Quadretto non alimentato: '));
+  if (JSON.stringify(unp.sort()) !== JSON.stringify(['Quadretto non alimentato: ' + ids.a, 'Quadretto non alimentato: ' + ids.b, 'Quadretto non alimentato: ' + ids.c].sort())) problems.push('unpowered boards not listed in the warnings: ' + JSON.stringify(s.warnings));
+  if (s.warningsCount !== '0' || s.markers !== 0) problems.push('unpowered boards counted as blocking warnings: count ' + s.warningsCount + ', markers ' + s.markers);
+  const infoRed = await page.evaluate(() => {
+    const li = Array.from(document.querySelectorAll('#warnings-list li')).find((x) => x.textContent.startsWith('Quadretto non alimentato'));
+    return li ? getComputedStyle(li).color : null;
+  });
+  if (infoRed === 'rgb(255, 138, 128)') problems.push('the unpowered-board line is styled as a blocking (red) warning');
+
+  // ---- real mouse drag: main-2 -> A creates a cable and lights A ----
+  const centre0 = s.centre;
+  let from = await boardAt('main-2');
+  let to = await boardAt(ids.a);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 6 });
+  const rubber = await page.evaluate(() => {
+    const o = window.EC.api.scene.getObjectByName('cableRubber');
+    return o ? { visible: o.visible && o.parent.visible, grey: Math.abs(o.material.color.r - o.material.color.g) < 1e-6 && Math.abs(o.material.color.g - o.material.color.b) < 1e-6 } : null;
+  });
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up();
+  s = await look();
+  if (!rubber || !rubber.visible) problems.push('no rubber-band line while dragging a cable: ' + JSON.stringify(rubber));
+  else if (!rubber.grey) problems.push('rubber-band line is not a neutral grey');
+  if (Math.abs(s.centre.x - centre0.x) > 1e-9 || Math.abs(s.centre.z - centre0.z) > 1e-9) problems.push('top view panned while dragging a cable');
+  const c1 = s.layoutCables[0];
+  if (s.layoutCables.length !== 1 || !c1 || c1.fromBoardId !== 'main-2' || c1.fromPort !== 0 || c1.toBoardId !== ids.a || c1.toPort !== 0) problems.push('mouse drag main-2 -> A did not create the cable: ' + JSON.stringify(s.layoutCables));
+  if (!c1) { for (const p of problems) fail(p); return; }
+  if (!ledOn(s, ids.a)) problems.push('LED of A not lit after the cable: ' + JSON.stringify(s.leds[ids.a]));
+  if (!ledOff(s, ids.b)) problems.push('LED of B lit without a cable');
+  const m1 = c1 && s.cables[c1.id];
+  if (!m1) problems.push('no cable mesh for ' + (c1 && c1.id));
+  else {
+    if (!isYellow(m1.color) || !isYellow(m1.emissive)) problems.push('live cable is not bright yellow: ' + JSON.stringify(m1));
+    if (!(m1.r >= 0.015 && m1.r <= 0.03)) problems.push('cable radius ' + m1.r + ' is not about 2 cm');
+    if (!(m1.y > 0 && m1.y <= 0.08)) problems.push('cable does not lie on the floor: y=' + m1.y);
+  }
+  const len1 = await page.evaluate((c) => window.EC.powerCore.cableLength(window.EC.state.layout, c), c1);
+  const expect1 = 'main-2 → ' + ids.a + ': ' + len1.toFixed(2).replace('.', ',') + ' m';
+  if (JSON.stringify(s.cableList) !== JSON.stringify([expect1])) problems.push('cable list ' + JSON.stringify(s.cableList) + ' != ' + JSON.stringify([expect1]));
+  if (!s.powerList.includes(ids.a + ': Alimentato da main-2') || !s.powerList.includes(ids.b + ': Non alimentato')) problems.push('board power list: ' + JSON.stringify(s.powerList));
+  if (s.warnings.includes('Quadretto non alimentato: ' + ids.a)) problems.push('powered board A still listed as unpowered');
+
+  // ---- invalid drops: Italian error in the status line, nothing created ----
+  from = await boardAt(ids.b);
+  to = await boardAt('main-2');
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  s = await look();
+  if (s.layoutCables.length !== 1) problems.push('a cable into a main board was created');
+  if (s.status !== 'Il quadro principale non ha ingressi' || s.statusChildren) problems.push('drop on a main board: status ' + JSON.stringify(s.status));
+  from = await boardAt(ids.b);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 15, from.y + 160, { steps: 6 }); // empty floor in the aisle
+  await page.mouse.up();
+  s = await look();
+  if (s.layoutCables.length !== 1 || !/quadr/i.test(s.status)) problems.push('drop on empty floor: ' + JSON.stringify({ n: s.layoutCables.length, status: s.status }));
+  // Second cable into A's input: refused.
+  const dup = await page.evaluate((a) => window.EC.editor.addCable('main-1', a), ids.a);
+  s = await look();
+  if (dup !== null || s.status !== 'Quadro già alimentato da un altro cavo') problems.push('second cable into A: ' + JSON.stringify({ dup, status: s.status }));
+
+  // ---- chain main-2 -> A -> B powers B ----
+  from = await boardAt(ids.a);
+  to = await boardAt(ids.b);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  s = await look();
+  const c2 = s.layoutCables.find((c) => c.fromBoardId === ids.a);
+  if (!c2 || c2.toBoardId !== ids.b || s.status !== '') problems.push('drag A -> B did not create the chained cable: ' + JSON.stringify({ cables: s.layoutCables, status: s.status }));
+  if (!ledOn(s, ids.b)) problems.push('LED of B not lit through the chain main-2 -> A -> B');
+  if (!s.powered.includes(ids.b) || !s.powerList.includes(ids.b + ': Alimentato da main-2')) problems.push('B not fed by main-2 through A: ' + JSON.stringify(s.powerList));
+  if (c2 && s.cables[c2.id] && !isYellow(s.cables[c2.id].color)) problems.push('chained live cable not yellow');
+  if (!ledOff(s, ids.c) || !s.warnings.includes('Quadretto non alimentato: ' + ids.c)) problems.push('C should stay unpowered and listed');
+
+  // Selecting a board in "Quadretti" shows the same state text.
+  await page.evaluate((b) => { window.EC.editor.setBoardsActive(true); window.EC.editor.selectBoard(b); }, ids.b);
+  const bp = await page.evaluate(() => document.getElementById('board-power').textContent);
+  if (bp !== 'Alimentato da main-2') problems.push('boards panel power text for B: ' + JSON.stringify(bp));
+  await page.evaluate((c) => window.EC.editor.selectBoard(c), ids.c);
+  if ((await page.evaluate(() => document.getElementById('board-power').textContent)) !== 'Non alimentato') problems.push('boards panel power text for C is not "Non alimentato"');
+  await page.click('#toolbar [data-tool="cables"]');
+  if (await page.evaluate(() => window.EC.editor.isBoardsActive())) problems.push('"Cavi" did not switch "Quadretti" off');
+
+  // Screenshot: top view with 3 boards and 2 cables, C unpowered.
+  await page.screenshot({ path: cablesTopPath });
+  console.log('cables top view: ' + cablesTopPath);
+
+  // Leak check with cables, fitted top view (everything drawn).
+  const leak = await page.evaluate(() => {
+    const EC = window.EC;
+    EC.api.render();
+    const m0 = { g: EC.api.renderer.info.memory.geometries, t: EC.api.renderer.info.memory.textures };
+    for (let i = 0; i < 5; i++) EC.rebuild();
+    EC.api.render();
+    const m1 = { g: EC.api.renderer.info.memory.geometries, t: EC.api.renderer.info.memory.textures };
+    let cables = 0;
+    let leds = 0;
+    EC.api.scene.traverse((o) => { if (o.isMesh && o.userData.kind === 'cable') cables++; if (o.isMesh && o.userData.kind === 'boardLed') leds++; });
+    return { m0, m1, cables, leds, n: EC.state.layout.cables.length, boards: EC.state.layout.boards.length };
+  });
+  if (leak.m0.g !== leak.m1.g || leak.m0.t !== leak.m1.t) problems.push('rebuild with cables leaks GPU memory: ' + JSON.stringify([leak.m0, leak.m1]));
+  if (leak.cables !== leak.n || leak.leds !== leak.boards) problems.push('cable / LED meshes do not match the layout: ' + JSON.stringify(leak));
+  console.log('cables: ' + leak.n + ' cables, ' + leak.leds + ' LEDs, memory ' + JSON.stringify(leak.m1) + ' stable over 5 rebuilds');
+
+  // ---- click on the cable main-2 -> A selects it; Delete removes it ----
+  const a0 = await page.evaluate((a) => window.EC.state.layout.boards.find((x) => x.id === a), ids.a);
+  const mid = await screenOf((66 + a0.x) / 2, (19.2 + a0.z) / 2, 0.05);
+  await page.mouse.click(mid.x + 2, mid.y + 1); // a couple of pixels off the line
+  s = await look();
+  if (!s.selection || s.selection.type !== 'cable' || s.selection.id !== c1.id) problems.push('click on the cable did not select it: ' + JSON.stringify(s.selection));
+  const hl = await page.evaluate(() => {
+    const o = window.EC.api.scene.getObjectByName('cableHighlight');
+    return o ? { visible: o.visible && o.parent.visible, grey: Math.abs(o.material.color.r - o.material.color.g) < 1e-6 && Math.abs(o.material.color.g - o.material.color.b) < 1e-6, kind: o.userData.kind } : null;
+  });
+  if (!hl || !hl.visible || !hl.grey || hl.kind === 'cable') problems.push('selected cable highlight missing or not neutral: ' + JSON.stringify(hl));
+  // Typing in an input never deletes the cable.
+  await page.evaluate(() => { const i = document.createElement('input'); i.id = '__tmpinput'; document.body.appendChild(i); i.focus(); });
+  await page.keyboard.press('Backspace');
+  await page.evaluate(() => document.getElementById('__tmpinput').remove());
+  if ((await look()).layoutCables.length !== 2) problems.push('Backspace in an input deleted the cable');
+  await page.keyboard.press('Delete');
+  s = await look();
+  if (s.layoutCables.some((c) => c.id === c1.id)) problems.push('Delete did not remove the selected cable');
+  if (!ledOff(s, ids.a) || !ledOff(s, ids.b)) problems.push('A and B LEDs still lit after removing main-2 -> A: ' + JSON.stringify([s.leds[ids.a], s.leds[ids.b]]));
+  const dead = c2 && s.cables[c2.id];
+  if (!dead || !isDarkBrown(dead.color) || isYellow(dead.emissive)) problems.push('cable A -> B is not dark after its feed was removed: ' + JSON.stringify(dead));
+  if (!s.warnings.includes('Quadretto non alimentato: ' + ids.b)) problems.push('B not listed as unpowered after the removal');
+  if (s.selection !== null) problems.push('selection not cleared after deleting the cable');
+
+  // "Elimina cavo" button does the same (touch).
+  await page.evaluate((id) => window.EC.editor.selectCable(id), c2 && c2.id);
+  await page.click('#delete-cable');
+  s = await look();
+  if (s.layoutCables.length !== 0) problems.push('"Elimina cavo" did not remove the selected cable');
+  if (await page.evaluate(() => !document.getElementById('delete-cable').disabled)) problems.push('"Elimina cavo" enabled with no cable selected');
+
+  // ---- programmatic API, board delete, save/load round trip ----
+  const api = await page.evaluate((b) => {
+    const EC = window.EC;
+    const out = {};
+    out.id1 = EC.editor.addCable('main-2', b.a);
+    out.id2 = EC.editor.addCable(b.a, b.b);
+    out.self = EC.editor.addCable(b.c, b.c);
+    out.chain = EC.power.compute().powered.includes(b.b);
+    out.badRemove = EC.editor.removeCable('nope');
+    const back = EC.parseLayout(EC.serialize(EC.state.layout));
+    out.roundTrip = back.ok && JSON.stringify(back.layout.cables) === JSON.stringify(EC.state.layout.cables);
+    out.deleted = EC.editor.deleteBoard(b.a);
+    out.after = EC.state.layout.cables.length;
+    out.bOff = !EC.power.compute().powered.includes(b.b);
+    out.re = EC.editor.addCable('main-2', b.b);
+    out.removed = EC.editor.removeCable(out.re);
+    out.re2 = EC.editor.addCable('main-2', b.b);
+    out.re3 = EC.editor.addCable(b.b, b.c);
+    return out;
+  }, ids);
+  if (typeof api.id1 !== 'string' || typeof api.id2 !== 'string' || api.self !== null || !api.chain || api.badRemove !== false) problems.push('EC.editor.addCable / removeCable: ' + JSON.stringify(api));
+  if (!api.roundTrip) problems.push('serialize / parseLayout does not keep the cables');
+  if (!api.deleted || api.after !== 0 || !api.bOff) problems.push('deleting board A did not remove its cables / switch B off: ' + JSON.stringify(api));
+  if (api.removed !== true) problems.push('removeCable(id) did not return true');
+  await page.waitForTimeout(700); // autosave
+  const saved = await page.evaluate(() => { const t = localStorage.getItem(window.EC.files.AUTOSAVE_KEY); return t ? JSON.parse(t).cables : null; });
+  if (!saved || saved.length !== 2) problems.push('autosave does not hold the cables: ' + JSON.stringify(saved));
+
+  // Walk view looking at main-2 and the live cable main-2 -> B on the floor.
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.setMode('walk');
+    const cam = EC.api.camera;
+    cam.position.set(61, 1.7, 13.6);
+    cam.lookAt(64.4, 0.5, 17.8); // main-2 with its lit LED and the live cable leaving it
+    EC.api.render();
+  });
+  s = await look();
+  if (await vis('#cables-panel')) problems.push('cables panel visible in walk mode');
+  await page.screenshot({ path: cablesWalkPath });
+  console.log('cables walk view: ' + cablesWalkPath);
+
+  // Clean up for the next checks.
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.setMode('top');
+    EC.editor.setCablesActive(false);
+    EC.files.reset(true);
+  });
   for (const p of problems) fail(p);
 }
 
@@ -1836,6 +2140,7 @@ async function main() {
       await checkWallDragRulings(page);
       await checkWallJoints(page);
       await checkBoards(page);
+      await checkCables(page);
       await checkWarningsAndFiles(page);
       await checkGrayscaleAndWcDoors(page);
       await finalScreenshots(page);

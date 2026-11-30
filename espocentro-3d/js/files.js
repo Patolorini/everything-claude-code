@@ -178,6 +178,7 @@
     function clearSelection() {
       if (EC.editor && typeof EC.editor.select === 'function') EC.editor.select(null);
       if (EC.editor && typeof EC.editor.selectBoard === 'function') EC.editor.selectBoard(null);
+      if (EC.editor && typeof EC.editor.selectCable === 'function') EC.editor.selectCable(null);
       EC.state.selection = null;
     }
 

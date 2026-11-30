@@ -8,7 +8,8 @@ La struttura (muri in mattoni, pavimento, soffitto, travi, luci, stand,
 lanterne, aste, uscite, bar, porte dei WC) è tutta in scala di grigi: gli unici
 colori nella scena sono i quadretti elettrici (quadri principali blu, quadretti
 degli stand arancioni, evidenziazione del quadretto selezionato azzurra o
-rossa se bloccato) e i segnali rossi degli avvisi. I pulsanti e i pannelli
+rossa se bloccato), le loro spie e i cavi della rete elettrica (vedi sotto) e i
+segnali rossi degli avvisi. I pulsanti e i pannelli
 della pagina non cambiano.
 
 ## Come aprirlo
@@ -77,6 +78,45 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
 - i due quadri principali (blu) sono bloccati: "Sblocca quadri principali" per spostarli;
   i quadretti degli stand sono arancioni
 
+## Rete elettrica
+
+**Cavi** (nella vista dall'alto; esclude "Pareti" e "Quadretti")
+- i **quadri principali** (blu) sono le fonti di energia: sono sempre accesi;
+- i **quadretti** degli stand (arancioni) sono sottofonti: funzionano solo se
+  sono collegati con un cavo a un quadro principale, direttamente o a catena
+  attraverso altri quadretti;
+- basta un cavo per collegamento (niente fili separati fase / neutro / terra).
+  Ogni quadro principale ha 4 uscite e nessun ingresso; ogni quadretto ha 1
+  ingresso e 3 uscite. Le prese sono assegnate da sole: il cavo usa la prima
+  uscita libera e l'ingresso del quadretto di arrivo;
+- **come collegare**: con lo strumento "Cavi" premere su un quadro,
+  trascinare (una linea grigia segue il puntatore) e rilasciare su un altro
+  quadretto. Se il collegamento non è possibile un messaggio dice perché
+  ("Quadro già alimentato da un altro cavo", "Il quadro principale non ha
+  ingressi", "Nessuna uscita libera", ...);
+- **spie**: ogni quadro ha una piccola spia in cima, verde se è alimentato,
+  grigio scuro se no. Un cavo che porta corrente è giallo acceso, uno senza
+  corrente è marrone scuro;
+- clic su un cavo per selezionarlo (alone grigio), poi Canc oppure "Elimina
+  cavo" per toglierlo: si spengono subito il quadretto collegato e tutti
+  quelli che prendevano corrente attraverso di lui;
+- il riquadro elenca i cavi con la lunghezza ("main-1 → s1-b1: 12,40 m",
+  distanza in pianta tra i centri dei due quadri) e lo stato di ogni quadro
+  ("Alimentato da main-1", "Non alimentato"); lo stesso stato compare nel
+  riquadro "Quadretti" per il quadretto selezionato;
+- spostando un quadretto (anche in un altro stand) i suoi cavi lo seguono;
+  eliminandolo si eliminano anche i suoi cavi;
+- un quadretto non alimentato compare negli "Avvisi" come "Quadretto non
+  alimentato: s1-b1" (solo informativo, in grigio: non è contato e non ha
+  segnale rosso);
+- i cavi si salvano con la pianta; le piante salvate prima si caricano senza
+  cavi.
+
+Limiti: il cavo è una linea retta sul pavimento tra i centri dei due quadri
+(attraversa pareti e stand, senza punti intermedi né percorsi lungo le aste);
+niente fili separati; la lunghezza è la distanza in pianta, senza le salite ai
+quadri.
+
 ## Avvisi
 
 Il riquadro "Avvisi" e i segnali rossi nella scena (disco sul pavimento e
@@ -85,6 +125,9 @@ cono sopra le pareti, visibili sia dall'alto sia camminando) indicano:
   in alto"): una parete attraversa un'uscita o le sta davanti a meno di 1,2 m;
 - **Passaggio < 1,2 m**: due stand diversi sono più vicini della soglia
   (una riga per coppia di stand, con la distanza minima misurata).
+
+In grigio, senza segnale e senza contarli, compaiono anche i quadretti non
+alimentati ("Quadretto non alimentato: ...", vedi "Rete elettrica").
 
 Gli avvisi non impediscono le modifiche.
 
@@ -122,6 +165,7 @@ Z lungo il lato corto da 0 a 19,5; il lato lungo sinistro è z = 0):
 | Bar | `bar` | x 60, z 18,5; 3 x 1 m |
 | Quadri principali | `mainBoards` | x 4 e 66, z 19,2 |
 | Dimensione quadretti | `boardSize` | 0,6 x 0,3 x 1,2 m |
+| Prese della rete elettrica | `ports` | principale 4 uscite, quadretto 1 ingresso e 3 uscite |
 | Soglia passaggio | `minGap` | 1,2 m |
 | Passo snap | `snap` | 0,1 m |
 

@@ -1,7 +1,8 @@
 /*
  * Espocentro Padiglione A - layout serialization, validation and local save.
  *
- * Consumes EC.CONFIG (hall), isDegenerate and clampToHall (geometry.js).
+ * Consumes EC.CONFIG (hall), isDegenerate and clampToHall (geometry.js),
+ * sanitizeCables (power.js, only for a layout with cables).
  *
  * - serialize(layout) -> string: JSON of the known Layout fields only
  *   (see config.js for Layout / Wall / Board). Throws on a non-layout input;
@@ -14,6 +15,15 @@
  *   or null, kind not 'main'|'stand', numbers that are not finite (no
  *   coercion: "1" is rejected; 1e999 parses to Infinity and is rejected),
  *   board w/d/h <= 0, wall j1 / j2 present but not a non-empty string.
+ *   Cables (optional layout.cables, see config.js / power.js): rejected when
+ *   cables is present but not an array, an element is not an object, id /
+ *   fromBoardId / toBoardId are not non-empty strings, ports are not
+ *   integers, or two cables share an id. Cables that break the network rules
+ *   (unknown board, self-loop, main board target, port out of range, a port
+ *   used twice: the first cable wins) are dropped silently
+ *   (power.js sanitizeCables). Without cables in the input the output has no
+ *   cables key either; serialize writes it only when layout.cables is an
+ *   array.
  *   Any rejection rejects the whole document.
  *   Normalises: unknown fields are stripped; wall endpoints and board centres
  *   are clamped to the hall (margin 0); walls that are degenerate after
@@ -46,10 +56,10 @@
   function deps() {
     if (typeof module !== 'undefined') {
       var g = require('./geometry.js');
-      return { hall: require('./config.js').CONFIG.hall, clampToHall: g.clampToHall, isDegenerate: g.isDegenerate };
+      return { hall: require('./config.js').CONFIG.hall, clampToHall: g.clampToHall, isDegenerate: g.isDegenerate, sanitizeCables: require('./power.js').sanitizeCables };
     }
     var EC = window.EC;
-    return { hall: EC.CONFIG.hall, clampToHall: EC.clampToHall, isDegenerate: EC.isDegenerate };
+    return { hall: EC.CONFIG.hall, clampToHall: EC.clampToHall, isDegenerate: EC.isDegenerate, sanitizeCables: EC.powerCore && EC.powerCore.sanitizeCables };
   }
 
   function isObject(v) {
@@ -76,12 +86,19 @@
     return { id: b.id, standId: b.standId, kind: b.kind, x: b.x, z: b.z, rot: b.rot, w: b.w, d: b.d, h: b.h };
   }
 
+  function pickCable(c) {
+    return { id: c.id, fromBoardId: c.fromBoardId, fromPort: c.fromPort, toBoardId: c.toBoardId, toPort: c.toPort };
+  }
+
+  // cables is written only when the layout has the array (it is optional).
   function serialize(layout) {
-    return JSON.stringify({
+    var doc = {
       version: layout.version,
       walls: layout.walls.map(pickWall),
       boards: layout.boards.map(pickBoard)
-    });
+    };
+    if (Array.isArray(layout.cables)) doc.cables = layout.cables.map(pickCable);
+    return JSON.stringify(doc);
   }
 
   // Returns an error string for the first problem, or null.
@@ -115,6 +132,18 @@
     var err = checkNumbers(b, BOARD_NUMS, where);
     if (err) return err;
     if (!(b.w > 0 && b.d > 0 && b.h > 0)) return where + ' w, d and h must be greater than 0';
+    return null;
+  }
+
+  function checkCable(c, where, seen) {
+    if (!isObject(c)) return where + ' must be an object';
+    if (!isId(c.id)) return where + '.id must be a non-empty string';
+    if (seen[c.id]) return 'duplicate cable id "' + c.id + '"';
+    seen[c.id] = true;
+    if (!isId(c.fromBoardId)) return where + '.fromBoardId must be a non-empty string';
+    if (!isId(c.toBoardId)) return where + '.toBoardId must be a non-empty string';
+    if (!Number.isInteger(c.fromPort)) return where + '.fromPort must be an integer';
+    if (!Number.isInteger(c.toPort)) return where + '.toPort must be an integer';
     return null;
   }
 
@@ -190,6 +219,8 @@
     if (doc.version !== VERSION) return fail('unsupported layout version ' + JSON.stringify(doc.version) + ' (expected ' + VERSION + ')');
     if (!Array.isArray(doc.walls)) return fail('layout.walls must be an array');
     if (!Array.isArray(doc.boards)) return fail('layout.boards must be an array');
+    var hasCables = doc.cables !== undefined;
+    if (hasCables && !Array.isArray(doc.cables)) return fail('layout.cables must be an array');
 
     var err;
     var seen = Object.create(null);
@@ -199,6 +230,12 @@
     seen = Object.create(null);
     for (var j = 0; j < doc.boards.length; j++) {
       if ((err = checkBoard(doc.boards[j], 'boards[' + j + ']', seen))) return fail(err);
+    }
+    if (hasCables) {
+      seen = Object.create(null);
+      for (var k = 0; k < doc.cables.length; k++) {
+        if ((err = checkCable(doc.cables[k], 'cables[' + k + ']', seen))) return fail(err);
+      }
     }
 
     var d = deps();
@@ -217,7 +254,12 @@
       b.x = p.x; b.z = p.z;
       return b;
     });
-    return { ok: true, layout: { version: VERSION, walls: walls, boards: boards } };
+    var out = { version: VERSION, walls: walls, boards: boards };
+    if (hasCables) {
+      if (typeof d.sanitizeCables !== 'function') return fail('power.js is not loaded: cannot read cables');
+      out.cables = d.sanitizeCables(boards, doc.cables.map(pickCable));
+    }
+    return { ok: true, layout: out };
   }
 
   function parseLayout(text) {

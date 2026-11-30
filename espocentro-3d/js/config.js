@@ -23,7 +23,14 @@
  *   (x, z) is the footprint centre, rot is in radians about +Y, and at rot 0
  *   the width w lies along X and the depth d along Z. Main boards have
  *   standId null and reuse CONFIG.boardSize.
- * - Layout = {version:1, walls:[Wall], boards:[Board]}. Stand ids are 's1'..'s9'.
+ * - Cable = {id, fromBoardId, fromPort, toBoardId, toPort}: one cable of the
+ *   power network (power.js) from output fromPort of board fromBoardId to
+ *   input toPort of board toBoardId (ports are 0-based logical indexes).
+ *   CONFIG.ports gives the number of outputs / inputs per board kind: main
+ *   boards (power sources) have outputs only, stand boards one input.
+ * - Layout = {version:1, walls:[Wall], boards:[Board], cables?:[Cable]}: cables
+ *   is optional (absent in the initial layout and in older files). Stand ids
+ *   are 's1'..'s9'.
  *
  * Classic script with a UMD tail: module.exports in Node, merged into
  * window.EC in the browser. Wrapped in an IIFE so EC never becomes a global.
@@ -54,7 +61,9 @@
       { id: 'main-1', standId: null, kind: 'main', x: 4, z: 19.2, rot: 0, w: BOARD_SIZE.w, d: BOARD_SIZE.d, h: BOARD_SIZE.h },
       { id: 'main-2', standId: null, kind: 'main', x: 66, z: 19.2, rot: 0, w: BOARD_SIZE.w, d: BOARD_SIZE.d, h: BOARD_SIZE.h }
     ],
-    boardSize: BOARD_SIZE
+    boardSize: BOARD_SIZE,
+    // Power network: logical ports per board kind (power.js).
+    ports: { main: { outputs: 4, inputs: 0 }, stand: { outputs: 3, inputs: 1 } }
   };
 
   // Initial stand grid: 9 stands in a single line along X, centred on z = 9.75.

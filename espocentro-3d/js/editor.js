@@ -62,7 +62,8 @@
  *   px; [] while the tool is off or not in top view), lastAddedId.
  *   EC.state.selection is {type:'wall', id} or null.
  *   UI: toolbar button [data-tool="walls"] "Pareti", shown only in top view,
- *   toggles the tool; #editor-panel holds "Aggiungi parete" (#add-wall), a
+ *   toggles the tool (switching it on turns "Cavi" off; boards.js and
+ *   power.js turn "Pareti" off when their tool switches on); #editor-panel holds "Aggiungi parete" (#add-wall), a
  *   "Snap" checkbox (#snap-toggle), rotate and delete buttons, "Collega"
  *   (#link-wall: autoLinkWall of the selected wall) and "Scollega"
  *   (#unlink-wall), and the status line #wall-status (textContent only).
@@ -721,6 +722,7 @@
       isActive: function () { return active; },
       setActive: function (on) {
         active = !!on;
+        if (active && editor.isCablesActive && editor.isCablesActive()) editor.setCablesActive(false); // tools exclude each other
         if (!active) { cancelDrag(); EC.state.selection = null; say(''); }
         syncUi();
         render();

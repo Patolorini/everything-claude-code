@@ -288,3 +288,73 @@ test('saveLocal stores the normalised (clamped, stripped) layout', () => {
   assert.deepEqual(JSON.parse(st.data['espocentro-padiglione-a-v1']).walls[0], wall('a', 's1', 0, 1, 3, 1));
   assert.equal(L.walls[0].x1, -3, 'input is not mutated');
 });
+
+// ---- cables (power network) ----------------------------------------------------
+
+const mainB = (id) => board(id, { standId: null, kind: 'main', x: 4, z: 19 });
+const cab = (id, fromBoardId, fromPort, toBoardId, toPort) => ({ id, fromBoardId, fromPort, toBoardId, toPort });
+const withCables = (boards, cables) => Object.assign(layout([], boards), { cables });
+
+test('cables: round trip keeps them; a layout without cables stays without the key', () => {
+  const L = withCables([mainB('m'), board('a'), board('b', { x: 14 })],
+    [cab('c1', 'm', 0, 'a', 0), cab('c2', 'a', 2, 'b', 0)]);
+  const r = S.parseLayout(S.serialize(L));
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.layout, L);
+  const st = fakeStorage();
+  assert.deepEqual(S.saveLocal(L, st), { ok: true });
+  assert.deepEqual(S.loadLocal(st).layout.cables, L.cables);
+  const plain = S.parseLayout(S.serialize(layout([], [board('a')])));
+  assert.equal('cables' in plain.layout, false);
+  assert.equal('cables' in JSON.parse(S.serialize(layout([], [board('a')]))), false);
+  // Unknown cable fields are stripped.
+  const extra = withCables([mainB('m'), board('a')], [Object.assign(cab('c1', 'm', 0, 'a', 0), { colour: 'red' })]);
+  assert.deepEqual(S.parseLayout(text(extra)).layout.cables, [cab('c1', 'm', 0, 'a', 0)]);
+});
+
+test('cables: corrupt cables are dropped silently on load (first one wins)', () => {
+  const boards = [mainB('m'), mainB('m2'), board('a'), board('b', { x: 14 }), board('c', { x: 18 })];
+  const r = S.parseLayout(text(withCables(boards, [
+    cab('c1', 'm', 0, 'a', 0), // kept
+    cab('c2', 'ghost', 0, 'b', 0), // unknown source
+    cab('c3', 'm', 1, 'ghost', 0), // unknown target
+    cab('c4', 'b', 0, 'b', 0), // self-loop
+    cab('c5', 'a', 0, 'm2', 0), // main board target
+    cab('c6', 'm', 4, 'b', 0), // main board has outputs 0..3
+    cab('c7', 'a', 0, 'b', 1), // stand board has one input (0)
+    cab('c8', 'm', -1, 'b', 0), // negative port
+    cab('c9', 'm2', 0, 'a', 0), // a's input already used by c1
+    cab('c10', 'm', 0, 'b', 0), // m output 0 already used by c1
+    cab('c11', 'a', 2, 'b', 0), // kept
+    cab('c12', 'a', 3, 'c', 0) // stand board has outputs 0..2
+  ])));
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.layout.cables.map((c) => c.id), ['c1', 'c11']);
+});
+
+test('cables: malformed cables reject the whole document', () => {
+  const boards = [mainB('m'), board('a')];
+  const good = cab('c1', 'm', 0, 'a', 0);
+  const cases = [
+    Object.assign(layout([], boards), { cables: 'nope' }),
+    Object.assign(layout([], boards), { cables: {} }),
+    withCables(boards, [null]),
+    withCables(boards, [[1]]),
+    withCables(boards, [Object.assign({}, good, { id: '' })]),
+    withCables(boards, [Object.assign({}, good, { id: 7 })]),
+    withCables(boards, [Object.assign({}, good, { fromBoardId: 1 })]),
+    withCables(boards, [Object.assign({}, good, { toBoardId: null })]),
+    withCables(boards, [Object.assign({}, good, { fromPort: '0' })]),
+    withCables(boards, [Object.assign({}, good, { toPort: 0.5 })]),
+    withCables(boards, [Object.assign({}, good, { fromPort: Infinity })]),
+    withCables(boards, [good, Object.assign({}, good, { fromPort: 1 })]) // duplicate id
+  ];
+  for (const doc of cases) assertRejected(S.parseLayout(text(doc)));
+  // 1e999 parses to Infinity: rejected too.
+  assertRejected(S.parseLayout('{"version":1,"walls":[],"boards":[],"cables":[{"id":"c","fromBoardId":"a","fromPort":1e999,"toBoardId":"b","toPort":0}]}'));
+});
+
+test('cables: an empty cables array survives the round trip', () => {
+  const L = withCables([board('a')], []);
+  assert.deepEqual(S.parseLayout(S.serialize(L)).layout, L);
+});

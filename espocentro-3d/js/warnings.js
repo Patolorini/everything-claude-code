@@ -15,8 +15,11 @@
  *       smallest value is kept, with its marker position. standIds are
  *       sorted; gaps are sorted by value, then by standIds.
  *     Built on geometry.clearanceWarnings; inputs are never mutated.
+ *   powerWarnings(layout) -> [{kind:'unpowered', boardId, blocking:false}]: one
+ *     per stand board that is not powered (power.js computePower), layout
+ *     order. Informational: no marker, not counted, never blocking.
  *   warningText(w, minGap) -> 'Uscita bloccata: uscita sinistra in alto' |
- *     'Passaggio < 1,2 m: 0,85 m tra s3 e s4'.
+ *     'Passaggio < 1,2 m: 0,85 m tra s3 e s4' | 'Quadretto non alimentato: s1-b1'.
  *
  * Browser part, EC.initWarnings() (once only; after EC.createScene):
  *   EC.refreshWarnings(): recomputes displayWarnings(EC.state.layout.walls,
@@ -24,7 +27,10 @@
  *   'warningsOverlay' (outside root.stands; old geometries/materials are
  *   disposed) and the lines of #warnings-list (textContent only, exit id
  *   in the title attribute; "Nessun
- *   avviso" when empty), renders once, then calls EC.onLayoutChanged() when
+ *   avviso" when there is neither a blocking nor an informational line; the
+ *   powerWarnings lines come last with class 'info', neutral colour, and
+ *   are not counted in #warnings-count; the return value is the blocking
+ *   list only), renders once, then calls EC.onLayoutChanged() when
  *   defined (files.js: debounced autosave). Editors call it after every edit.
  *   Markers: a red disc on the floor (read from above) and a red beacon above
  *   the 2.5 m wall tops (read in the walk view). Warnings never block edits.
@@ -35,8 +41,9 @@
   'use strict';
 
   function deps() {
-    if (typeof module !== 'undefined') return { clearanceWarnings: require('./geometry.js').clearanceWarnings };
-    return { clearanceWarnings: window.EC.clearanceWarnings };
+    if (typeof module !== 'undefined') return { clearanceWarnings: require('./geometry.js').clearanceWarnings, computePower: require('./power.js').computePower };
+    var EC = window.EC;
+    return { clearanceWarnings: EC.clearanceWarnings, computePower: EC.powerCore && EC.powerCore.computePower };
   }
 
   function formatMetres(v, decimals) {
@@ -84,13 +91,26 @@
     return out.concat(gaps);
   }
 
+  // Informational: every stand board that no cable chain feeds from a main board.
+  function powerWarnings(layout) {
+    var compute = deps().computePower;
+    var boards = (layout && layout.boards) || [];
+    if (typeof compute !== 'function' || !boards.length) return [];
+    var on = {};
+    compute(layout).powered.forEach(function (id) { on[id] = true; });
+    return boards.filter(function (b) { return b.kind !== 'main' && !on[b.id]; }).map(function (b) {
+      return { kind: 'unpowered', boardId: b.id, blocking: false };
+    });
+  }
+
   function warningText(w, minGap) {
+    if (w.kind === 'unpowered') return 'Quadretto non alimentato: ' + w.boardId;
     if (w.kind === 'exit') return 'Uscita bloccata: ' + (w.label || w.exitId);
     return 'Passaggio < ' + formatMetres(minGap) + ' m: ' + formatMetres(w.value, 2) + ' m tra ' +
       w.standIds[0] + ' e ' + w.standIds[1];
   }
 
-  var API = { formatMetres: formatMetres, displayWarnings: displayWarnings, warningText: warningText };
+  var API = { formatMetres: formatMetres, displayWarnings: displayWarnings, warningText: warningText, powerWarnings: powerWarnings };
 
   if (typeof module !== 'undefined') {
     module.exports = API;
@@ -154,11 +174,12 @@
 
     function refreshWarnings() {
       var warnings = displayWarnings(EC.state.layout.walls, C.exits, C.minGap);
+      var info = powerWarnings(EC.state.layout);
       clear();
       warnings.forEach(function (w) { overlay.add(marker(w)); });
       if (list) {
         while (list.firstChild) list.removeChild(list.firstChild);
-        if (!warnings.length) {
+        if (!warnings.length && !info.length) {
           var none = document.createElement('li');
           none.className = 'none';
           none.textContent = 'Nessun avviso';
@@ -168,6 +189,12 @@
           var li = document.createElement('li');
           li.textContent = warningText(w, C.minGap);
           if (w.kind === 'exit') li.title = w.exitId;
+          list.appendChild(li);
+        });
+        info.forEach(function (w) {
+          var li = document.createElement('li');
+          li.className = 'info'; // neutral: not a blocking warning, no marker
+          li.textContent = warningText(w, C.minGap);
           list.appendChild(li);
         });
       }

@@ -19,15 +19,25 @@
                  font-size: 13px; text-align: center; pointer-events: none; }
     #walk-hint[hidden] { display: none; }
     #toolbar button[hidden] { display: none; }
-    #editor-panel, #boards-panel { position: fixed; top: 52px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    #editor-panel, #boards-panel, #cables-panel { position: fixed; top: 52px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
                     max-width: calc(100vw - 24px); padding: 6px 8px; border-radius: 4px; background: rgba(20, 22, 25, 0.8);
                     color: #f2f2f2; font: 13px system-ui, sans-serif; }
-    #editor-panel[hidden], #boards-panel[hidden] { display: none; }
-    #editor-panel button, #boards-panel button { padding: 5px 10px; border: 1px solid #5a5f66; border-radius: 4px; cursor: pointer;
+    #editor-panel[hidden], #boards-panel[hidden], #cables-panel[hidden] { display: none; }
+    #editor-panel button, #boards-panel button, #cables-panel button { padding: 5px 10px; border: 1px solid #5a5f66; border-radius: 4px; cursor: pointer;
                            background: #2a2d31; color: #f2f2f2; font: 13px system-ui, sans-serif; }
-    #editor-panel button:disabled, #boards-panel button:disabled { opacity: 0.45; cursor: not-allowed; }
+    #editor-panel button:disabled, #boards-panel button:disabled, #cables-panel button:disabled { opacity: 0.45; cursor: not-allowed; }
     #editor-panel label, #boards-panel label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
-    #editor-panel .hint, #boards-panel .hint { opacity: 0.75; }
+    #editor-panel .hint, #boards-panel .hint, #cables-panel .hint { opacity: 0.75; }
+    #cables-panel { max-width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 70px); overflow: auto; }
+    #cable-status { color: #ffb4a8; }
+    #cable-status:empty { display: none; }
+    #cables-panel .lists { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+    #cables-panel h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+    #cable-list, #power-list { margin: 0; padding: 0; list-style: none; }
+    #cable-list button { padding: 2px 8px; margin: 1px 0; }
+    #cable-list button[aria-pressed="true"] { background: #f2b234; border-color: #f2b234; color: #1d1f22; }
+    #power-list li.off { opacity: 0.7; }
+    #board-power:empty { display: none; }
     #boards-panel { max-width: min(560px, calc(100vw - 24px)); }
     #boards-panel .size { display: flex; align-items: center; gap: 6px; }
     #boards-panel input[type="number"] { width: 4.5em; padding: 3px 4px; border: 1px solid #5a5f66; border-radius: 3px;
@@ -59,12 +69,13 @@
     #warnings-list { margin: 0; padding: 0 0 0 18px; }
     #warnings-list li { color: #ff8a80; }
     #warnings-list li.none { list-style: none; margin-left: -18px; color: #b9e6b0; }
+    #warnings-list li.info { color: #d6d6d6; } /* informational (unpowered board): not a blocking warning */
     #load-file { display: none; }
     @media (max-width: 560px) {
       #title { max-width: calc(100vw - 44px); }
       #toolbar { top: 62px; left: 12px; right: auto; } /* below the two-line title */
-      #editor-panel, #boards-panel { top: 104px; left: 12px; right: auto; }
-      #editor-panel .hint, #boards-panel .hint { display: none; }
+      #editor-panel, #boards-panel, #cables-panel { top: 104px; left: 12px; right: auto; }
+      #editor-panel .hint, #boards-panel .hint, #cables-panel .hint { display: none; }
     }
   </style>
 </head>
@@ -76,6 +87,7 @@
     <button type="button" data-mode="top" aria-pressed="false">Dall'alto</button>
     <button type="button" data-tool="walls" aria-pressed="false" hidden>Pareti</button>
     <button type="button" data-tool="boards" aria-pressed="false" hidden>Quadretti</button>
+    <button type="button" data-tool="cables" aria-pressed="false" hidden>Cavi</button>
   </div>
   <div id="editor-panel" role="group" aria-label="Modifica pareti" hidden>
     <button type="button" id="add-wall">Aggiungi parete</button>
@@ -100,12 +112,22 @@
       m
     </span>
     <span id="board-status" role="status"></span>
+    <span id="board-power" title="Stato della rete elettrica"></span>
     <div class="stand-boards">
       <span id="board-stand">Nessuno stand selezionato</span>:
       <ul id="board-list" aria-label="Quadretti dello stand"></ul>
     </div>
     <span class="hint"><span class="swatch" style="background:#1450e6"></span> principale
       <span class="swatch" style="background:#e8590c"></span> stand. Trascina un quadretto per spostarlo</span>
+  </div>
+  <div id="cables-panel" role="group" aria-label="Cavi elettrici" hidden>
+    <button type="button" id="delete-cable" title="Elimina il cavo selezionato (Canc)">Elimina cavo</button>
+    <span id="cable-status" role="status"></span>
+    <span class="hint">Trascina da un quadro a un altro per collegarli con un cavo; clic su un cavo per selezionarlo</span>
+    <div class="lists">
+      <div><h3>Cavi</h3><ul id="cable-list" aria-label="Cavi"></ul></div>
+      <div><h3>Quadri</h3><ul id="power-list" aria-label="Stato dei quadri"></ul></div>
+    </div>
   </div>
   <div id="board-label" hidden></div>
   <div id="side-panel">
@@ -129,6 +151,7 @@
   <script src="js/config.js"></script>
   <script src="js/geometry.js"></script>
   <script src="js/state.js"></script>
+  <script src="js/power.js"></script>
   <script src="js/scene.js"></script>
   <script src="js/stands.js"></script>
   <script src="js/walk.js"></script>
@@ -146,6 +169,7 @@
       EC.setMode(nav.walkSupported ? 'walk' : 'top'); // walk needs pointer lock (desktop)
       EC.initEditor(document.getElementById('view'), document.getElementById('toolbar')); // "Pareti" tool (top view)
       EC.initBoards(document.getElementById('view'), document.getElementById('toolbar')); // "Quadretti" tool (top view)
+      EC.initCables(document.getElementById('view'), document.getElementById('toolbar')); // "Cavi" tool: power network (top view)
       EC.initWarnings(); // EC.refreshWarnings: red markers + "Avvisi" panel
       EC.initFiles(); // restores the autosave (silently), Salva / Carica / Ripristina, autosave
       EC.rebuild(); // builds stands, rods, lanterns and boards, then renders the active camera

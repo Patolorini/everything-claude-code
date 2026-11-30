@@ -12,7 +12,8 @@
  *   rotate(layout, id, opts)               turn the board by +90 degrees
  *                                          (rot stays in [0, 2pi); quarter
  *                                          turns stay exact multiples of pi/2).
- *   remove(layout, id, opts)               delete one board.
+ *   remove(layout, id, opts)               delete one board and its cables
+ *                                          (power.js removeBoardCables).
  *   setSize(layout, id, w, d, h, opts)     w, d, h must be finite numbers > 0.
  *   Each returns {layout, boardId} with a NEW layout (the input is never
  *   mutated; walls are shared), or null when rejected: unknown id, bad
@@ -50,15 +51,18 @@
  *   Also selectBoard(id|null) -> boolean, isBoardsActive(),
  *   setBoardsActive(bool), setMainUnlocked(bool), isMainUnlocked(),
  *   boardLabelText() -> the label text of the selected board | null.
+ *   Moving, rotating, resizing or re-assigning a board keeps its cables
+ *   (cable ends follow the board centres).
  *   EC.state.selection is {type:'board', id} for a board.
  *   UI: toolbar button [data-tool="boards"] "Quadretti" next to "Pareti",
- *   shown only in top view; the two tools exclude each other. #boards-panel:
+ *   shown only in top view; it excludes "Pareti" and "Cavi" (power.js). #boards-panel:
  *   "Aggiungi quadretto" (#add-board: adds to the selected stand, or 's1'
  *   with the status "Nessuno stand selezionato: aggiunto a s1", inside the
  *   stand footprint), rotate / delete buttons, the checkbox
  *   "Sblocca quadri principali" (#unlock-main), a "Snap" checkbox
  *   (#board-snap-toggle) kept in sync with #snap-toggle and EC.state.snapOn,
- *   numeric w/d/h inputs
+ *   #board-power: the power state of the selected board (power.js powerText:
+ *   "Alimentato da main-1" / "Non alimentato"), numeric w/d/h inputs
  *   (#board-w/d/h: a value that is not a finite number > 0 is rejected and
  *   the inputs go back to the board's values) and #board-list, the boards of
  *   the selected stand (the stand of the selected board, or the stand last
@@ -87,10 +91,10 @@
   function deps() {
     if (typeof module !== 'undefined') {
       var g = require('./geometry.js');
-      return { C: require('./config.js').CONFIG, snap: g.snap, clampToHall: g.clampToHall, boardDistances: g.boardDistances, formatMetres: require('./warnings.js').formatMetres };
+      return { C: require('./config.js').CONFIG, snap: g.snap, clampToHall: g.clampToHall, boardDistances: g.boardDistances, formatMetres: require('./warnings.js').formatMetres, power: require('./power.js') };
     }
     var EC = window.EC; // formatMetres comes from warnings.js, loaded later but read at call time
-    return { C: EC.CONFIG, snap: EC.snap, clampToHall: EC.clampToHall, boardDistances: EC.boardDistances, formatMetres: EC.formatMetres };
+    return { C: EC.CONFIG, snap: EC.snap, clampToHall: EC.clampToHall, boardDistances: EC.boardDistances, formatMetres: EC.formatMetres, power: EC.powerCore };
   }
 
   function fin() {
@@ -218,12 +222,20 @@
     return placed(layout, i, Object.assign({}, layout.boards[i], { rot: next }), c);
   }
 
+  // Its cables go with it (power.js removeBoardCables): boards fed through
+  // it switch off.
   function remove(layout, id, opts) {
-    var i = editable(layout, id, ctx(opts));
+    var c = ctx(opts);
+    var i = editable(layout, id, c);
     if (i < 0) return null;
     var boards = layout.boards.slice();
     boards.splice(i, 1);
-    return { layout: Object.assign({}, layout, { boards: boards }), boardId: id };
+    var next = Object.assign({}, layout, { boards: boards });
+    if (Array.isArray(layout.cables)) {
+      next = c.d.power ? c.d.power.removeBoardCables(next, id).layout
+        : Object.assign(next, { cables: layout.cables.filter(function (k) { return k.fromBoardId !== id && k.toBoardId !== id; }) });
+    }
+    return { layout: next, boardId: id };
   }
 
   function setSize(layout, id, w, d, h, opts) {
@@ -345,6 +357,7 @@
     var standName = document.getElementById('board-stand');
     var list = document.getElementById('board-list');
     var label = document.getElementById('board-label');
+    var boardPower = document.getElementById('board-power');
 
     function inTop() {
       return EC.mode === 'top';
@@ -410,6 +423,7 @@
       if (snapBox) snapBox.checked = !!EC.state.snapOn;
       fillSizes(b);
       fillList();
+      if (boardPower) boardPower.textContent = b && EC.powerCore ? EC.powerCore.powerText(EC.state.layout, b.id) || '' : '';
     }
 
     // ---- overlay (selection highlight) and label, visual only ------------
@@ -487,6 +501,7 @@
     function setActive(on) {
       active = !!on;
       if (active && editor.isActive && editor.isActive()) editor.setActive(false); // walls tool off first
+      if (active && editor.isCablesActive && editor.isCablesActive()) editor.setCablesActive(false); // and "Cavi"
       if (!active) {
         cancelDrag();
         currentStandId = null;

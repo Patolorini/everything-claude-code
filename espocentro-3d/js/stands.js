@@ -18,11 +18,19 @@
  *     in root.boards, main boards blue and stand boards orange (the only
  *     coloured objects besides the warning markers; see COLORS),
  *     userData {kind:'board', boardId, boardKind, standId}.
+ *   - one small LED sphere on top of each board (in root.boards, a sibling of
+ *     the box), userData {kind:'boardLed', boardId, powered}: lit green when
+ *     the board is powered (power.js computePower), dark grey when not;
+ *   - one thin tube (radius CABLE_R = 0.02) per cable in root.cables, lying
+ *     on the floor (centre y = CABLE_Y) in a straight line between the two
+ *     board centres, userData {kind:'cable', cableId, live}: bright yellow
+ *     and emissive when live, dark red-brown when not (POWER_COLORS, power.js).
+ *     Cables to a missing board are skipped.
  *   Geometries, materials and textures are created per rebuild and disposed on
  *   the next one, so repeated calls do not leak. Renders once at the end.
  *
- * Needs window.THREE (r149), EC.CONFIG, EC.initialLayout, EC.linkRods at call
- * time. Classic script with a UMD tail; load after scene.js.
+ * Needs window.THREE (r149), EC.CONFIG, EC.initialLayout, EC.linkRods and
+ * EC.powerCore / EC.POWER_COLORS (power.js) at call time. Classic script with a UMD tail; load after scene.js.
  */
 (function () {
   'use strict';
@@ -30,6 +38,9 @@
   var PANEL_T = 0.05; // wall panel thickness
   var ROD_R = 0.03; // rod radius: thick enough to read from the walk view
   var LANTERN_R = 0.16;
+  var LED_R = 0.06; // board status LED
+  var CABLE_R = 0.02; // power cable: one cable per connection
+  var CABLE_Y = 0.04; // cable centre: lying on the floor
   // Hex colours. Everything structural is a neutral grey; only the boards
   // are coloured (tests/palette.test.js).
   var COLORS = {
@@ -79,6 +90,7 @@
     clearGroup(root.stands);
     clearGroup(root.rods);
     clearGroup(root.boards);
+    if (root.cables) clearGroup(root.cables);
 
     var wallMat = new THREE.MeshLambertMaterial({ color: COLORS.standWall });
     var rodMat = new THREE.MeshLambertMaterial({ color: COLORS.rod });
@@ -145,6 +157,49 @@
       box.name = b.id;
       root.boards.add(box);
     });
+
+    // ---- power network: board LEDs and cables (power.js) -----------------
+    var P = EC.powerCore;
+    var PC = EC.POWER_COLORS;
+    if (P && PC) {
+      var power = P.computePower(layout);
+      var on = {};
+      power.powered.forEach(function (id) { on[id] = true; });
+      var live = {};
+      power.liveCables.forEach(function (id) { live[id] = true; });
+      var ledGeo = new THREE.SphereGeometry(LED_R, 12, 8);
+      var ledMats = {
+        on: new THREE.MeshLambertMaterial({ color: PC.ledOn, emissive: PC.ledOnEmissive }),
+        off: new THREE.MeshLambertMaterial({ color: PC.ledOff, emissive: 0x000000 })
+      };
+      var pos = {};
+      (layout.boards || []).forEach(function (b) {
+        pos[b.id] = b;
+        var led = new THREE.Mesh(ledGeo, on[b.id] ? ledMats.on : ledMats.off);
+        led.position.set(b.x, b.h + LED_R * 0.6, b.z);
+        led.userData = { kind: 'boardLed', boardId: b.id, powered: !!on[b.id] };
+        led.name = b.id + '-led';
+        root.boards.add(led);
+      });
+      var cableMats = {
+        live: new THREE.MeshLambertMaterial({ color: PC.cableLive, emissive: PC.cableLiveEmissive }),
+        dead: new THREE.MeshLambertMaterial({ color: PC.cableDead, emissive: 0x000000 })
+      };
+      var cableGroup = root.cables || root.boards;
+      (layout.cables || []).forEach(function (c) {
+        var a = pos[c.fromBoardId];
+        var b = pos[c.toBoardId];
+        if (!a || !b) return;
+        var dir = new THREE.Vector3(b.x - a.x, 0, b.z - a.z);
+        var len = Math.max(dir.length(), 0.01);
+        var tube = new THREE.Mesh(new THREE.CylinderGeometry(CABLE_R, CABLE_R, len, 8), live[c.id] ? cableMats.live : cableMats.dead);
+        if (dir.lengthSq() > 1e-12) tube.quaternion.setFromUnitVectors(up, dir.normalize());
+        tube.position.set((a.x + b.x) / 2, CABLE_Y, (a.z + b.z) / 2);
+        tube.userData = { kind: 'cable', cableId: c.id, live: !!live[c.id] };
+        tube.name = c.id;
+        cableGroup.add(tube);
+      });
+    }
 
     if (typeof EC.api.render === 'function') EC.api.render();
   }
