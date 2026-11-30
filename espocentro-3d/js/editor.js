@@ -17,8 +17,10 @@
  *   Each returns {layout, wallId} with a NEW layout (the input is never
  *   mutated), or null when rejected: unknown id, bad arguments, or a
  *   degenerate result (isDegenerate). opts = {snapOn (default true), step
- *   (default CONFIG.snap), hall (default CONFIG.hall)}; with snapOn every
- *   resulting coordinate is on the snap grid.
+ *   (default CONFIG.snap), hall (default CONFIG.hall)}. With snapOn, stretch,
+ *   rotate and add put every coordinate they set on the snap grid; move snaps
+ *   endpoint 1 and carries endpoint 2 along by the same delta, so a wall that
+ *   is off the grid keeps its off-grid endpoint 2 until it is stretched.
  *
  * Browser part, EC.initEditor(canvas, toolbar) -> EC.editor (once only):
  *   EC.editor.moveWall(id, dx, dz), stretchWall(id, 1|2, x, z),
@@ -38,7 +40,9 @@
  *   back to the nearest wall within a few pixels), dragging its body moves
  *   it, the round endpoint handles stretch it, the rotate handle turns it
  *   (15 degree steps with snap on); R rotates by 15 degrees, Canc/Delete
- *   deletes. A press on empty floor clears the selection and pans as usual.
+ *   deletes (both ignored while a wall is being dragged). A drag step that
+ *   leaves the wall's coordinates unchanged commits and rebuilds nothing.
+ *   A press on empty floor clears the selection and pans as usual.
  *   Pointer events are taken in the window capture phase, so while a wall is
  *   dragged walk.js never sees them and the view does not pan; mouse, pen and
  *   touch all work. Highlight and handles live in their own scene group (not
@@ -358,7 +362,8 @@
       rotateWall: function (id, deg) { return commit(core.rotate(EC.state.layout, id, deg, opts())); },
       deleteWall: function (id) {
         var res = core.remove(EC.state.layout, id);
-        if (res && EC.state.selection && EC.state.selection.id === id) EC.state.selection = null;
+        var sel = EC.state.selection;
+        if (res && sel && sel.type === 'wall' && sel.id === id) EC.state.selection = null;
         return commit(res);
       },
       addWall: function (standId, x, z) {
@@ -441,6 +446,13 @@
       }
       drag = null;
     }
+    function wallIn(layout, id) {
+      var i = indexOf(layout, id);
+      return i < 0 ? null : layout.walls[i];
+    }
+    function sameWall(a, b) {
+      return !!a && !!b && a.x1 === b.x1 && a.z1 === b.z1 && a.x2 === b.x2 && a.z2 === b.z2;
+    }
     function swallow(e) {
       e.stopPropagation();
       if (e.cancelable) e.preventDefault();
@@ -505,8 +517,9 @@
         if (o.snapOn) deg = Math.round(deg / KEY_ROT) * KEY_ROT;
         res = deg % 360 === 0 ? { layout: drag.startLayout } : core.rotate(drag.startLayout, drag.id, deg, o);
       }
-      // A rejected (degenerate) step keeps the last valid layout.
-      if (res && res.layout !== EC.state.layout) commit(res);
+      // A rejected (degenerate) step keeps the last valid layout; a step that
+      // leaves the wall where it already is commits (and rebuilds) nothing.
+      if (res && !sameWall(wallIn(res.layout, drag.id), wallIn(EC.state.layout, drag.id))) commit(res);
     }, true);
 
     function pointerEnd(e) {
@@ -528,6 +541,10 @@
       if (!active || !inTop() || typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
       var w = selectedWall();
       if (!w) return;
+      if (drag) { // R / Canc mid-drag would fight the drag: ignore them
+        if (e.code === 'KeyR' || e.key === 'r' || e.key === 'R' || e.code === 'Delete' || e.key === 'Delete' || e.key === 'Backspace') e.preventDefault();
+        return;
+      }
       if (e.code === 'KeyR' || e.key === 'r' || e.key === 'R') {
         editor.rotateWall(w.id, KEY_ROT);
         e.preventDefault();

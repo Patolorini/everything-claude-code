@@ -19,19 +19,36 @@
                  font-size: 13px; text-align: center; pointer-events: none; }
     #walk-hint[hidden] { display: none; }
     #toolbar button[hidden] { display: none; }
-    #editor-panel { position: fixed; top: 52px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    #editor-panel, #boards-panel { position: fixed; top: 52px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
                     max-width: calc(100vw - 24px); padding: 6px 8px; border-radius: 4px; background: rgba(20, 22, 25, 0.8);
                     color: #f2f2f2; font: 13px system-ui, sans-serif; }
-    #editor-panel[hidden] { display: none; }
-    #editor-panel button { padding: 5px 10px; border: 1px solid #5a5f66; border-radius: 4px; cursor: pointer;
+    #editor-panel[hidden], #boards-panel[hidden] { display: none; }
+    #editor-panel button, #boards-panel button { padding: 5px 10px; border: 1px solid #5a5f66; border-radius: 4px; cursor: pointer;
                            background: #2a2d31; color: #f2f2f2; font: 13px system-ui, sans-serif; }
-    #editor-panel button:disabled { opacity: 0.45; cursor: not-allowed; }
-    #editor-panel label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
-    #editor-panel .hint { opacity: 0.75; }
+    #editor-panel button:disabled, #boards-panel button:disabled { opacity: 0.45; cursor: not-allowed; }
+    #editor-panel label, #boards-panel label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+    #editor-panel .hint, #boards-panel .hint { opacity: 0.75; }
+    #boards-panel { max-width: min(560px, calc(100vw - 24px)); }
+    #boards-panel .size { display: flex; align-items: center; gap: 6px; }
+    #boards-panel input[type="number"] { width: 4.5em; padding: 3px 4px; border: 1px solid #5a5f66; border-radius: 3px;
+                                         background: #2a2d31; color: #f2f2f2; font: 13px system-ui, sans-serif; }
+    #boards-panel input[aria-invalid="true"] { border-color: #d9534f; }
+    #boards-panel input:disabled { opacity: 0.45; }
+    #board-status { color: #ffb4a8; }
+    #board-status:empty { display: none; }
+    #boards-panel .stand-boards { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    #board-list { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+    #board-list button { padding: 2px 8px; }
+    #board-list button[aria-pressed="true"] { background: #f2b234; border-color: #f2b234; color: #1d1f22; }
+    .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    #board-label { position: fixed; transform: translate(-50%, -100%); padding: 3px 8px; border-radius: 4px;
+                   background: rgba(20, 22, 25, 0.88); color: #f2f2f2; font: 12px system-ui, sans-serif;
+                   white-space: nowrap; pointer-events: none; }
+    #board-label[hidden] { display: none; }
     @media (max-width: 560px) {
       #toolbar { top: 44px; left: 12px; right: auto; }
-      #editor-panel { top: 86px; left: 12px; right: auto; }
-      #editor-panel .hint { display: none; }
+      #editor-panel, #boards-panel { top: 86px; left: 12px; right: auto; }
+      #editor-panel .hint, #boards-panel .hint { display: none; }
     }
   </style>
 </head>
@@ -42,6 +59,7 @@
     <button type="button" data-mode="walk" aria-pressed="false">Cammina</button>
     <button type="button" data-mode="top" aria-pressed="false">Dall'alto</button>
     <button type="button" data-tool="walls" aria-pressed="false" hidden>Pareti</button>
+    <button type="button" data-tool="boards" aria-pressed="false" hidden>Quadretti</button>
   </div>
   <div id="editor-panel" role="group" aria-label="Modifica pareti" hidden>
     <button type="button" id="add-wall">Aggiungi parete</button>
@@ -50,6 +68,26 @@
     <label><input type="checkbox" id="snap-toggle" checked> Snap</label>
     <span class="hint">Trascina una parete per spostarla, le maniglie per allungarla o ruotarla</span>
   </div>
+  <div id="boards-panel" role="group" aria-label="Quadretti elettrici" hidden>
+    <button type="button" id="add-board" title="Aggiunge un quadretto allo stand selezionato (o allo stand s1)">Aggiungi quadretto</button>
+    <button type="button" id="rotate-board" title="Ruota di 90 gradi (R)">Ruota 90&deg;</button>
+    <button type="button" id="delete-board" title="Elimina il quadretto selezionato (Canc)">Elimina</button>
+    <label><input type="checkbox" id="unlock-main"> Sblocca quadri principali</label>
+    <span class="size">
+      <label>L <input type="number" id="board-w" min="0.01" step="0.05" inputmode="decimal" aria-label="Larghezza (m)"></label>
+      <label>P <input type="number" id="board-d" min="0.01" step="0.05" inputmode="decimal" aria-label="Profondita (m)"></label>
+      <label>H <input type="number" id="board-h" min="0.01" step="0.05" inputmode="decimal" aria-label="Altezza (m)"></label>
+      m
+    </span>
+    <span id="board-status" role="status"></span>
+    <div class="stand-boards">
+      <span id="board-stand">Nessuno stand selezionato</span>:
+      <ul id="board-list" aria-label="Quadretti dello stand"></ul>
+    </div>
+    <span class="hint"><span class="swatch" style="background:#3b82c4"></span> principale
+      <span class="swatch" style="background:#69717a"></span> stand. Trascina un quadretto per spostarlo</span>
+  </div>
+  <div id="board-label" hidden></div>
   <div id="walk-hint" hidden>Clicca sulla vista per camminare: WASD o frecce, mouse per guardare, Maiusc per correre, Esc per uscire</div>
 
   <script src="vendor/three.min.js"></script>
@@ -60,6 +98,7 @@
   <script src="js/stands.js"></script>
   <script src="js/walk.js"></script>
   <script src="js/editor.js"></script>
+  <script src="js/boards.js"></script>
   <script>
     (function () {
       'use strict';
@@ -69,7 +108,8 @@
       var nav = EC.initNavigation(document.getElementById('view'), document.getElementById('toolbar'));
       EC.setMode(nav.walkSupported ? 'walk' : 'top'); // walk needs pointer lock (desktop)
       EC.initEditor(document.getElementById('view'), document.getElementById('toolbar')); // "Pareti" tool (top view)
-      EC.rebuild(); // builds stands, rods and lanterns, then renders the active camera
+      EC.initBoards(document.getElementById('view'), document.getElementById('toolbar')); // "Quadretti" tool (top view)
+      EC.rebuild(); // builds stands, rods, lanterns and boards, then renders the active camera
       EC.ready = true;
     })();
   </script>

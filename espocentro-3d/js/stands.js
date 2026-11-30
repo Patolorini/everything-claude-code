@@ -5,14 +5,17 @@
  *   initial layout (snapOn true, selection null). The boot script stores it in
  *   EC.state; later tools mutate EC.state.layout and then call EC.rebuild().
  * EC.rebuild(): reads EC.state.layout and EC.api.root at call time, disposes
- *   and clears root.stands and root.rods, then recreates:
+ *   and clears root.stands, root.rods and root.boards, then recreates:
  *   - one white panel per Wall (CONFIG.wallHeight high, PANEL_T thick, centred
  *     on the segment), userData {kind:'standWall', wallId, standId};
  *   - one cylinder (radius ROD_R = 0.03) per linkRods() rod, its centre at
  *     y = CONFIG.wallHeight + ROD_R so it rests on the wall tops,
  *     userData {kind:'rod', fromStandId, toStandId};
  *   - decorative red/white lanterns sitting on each wall top, one group per
- *     lantern, userData {kind:'lantern', standId} (parts are untagged).
+ *     lantern, userData {kind:'lantern', standId} (parts are untagged);
+ *   - one box (w x h x d, standing on the floor, rotation.y = rot) per Board
+ *     in root.boards, main boards dark blue and stand boards slate grey,
+ *     userData {kind:'board', boardId, boardKind, standId}.
  *   Geometries, materials and textures are created per rebuild and disposed on
  *   the next one, so repeated calls do not leak. Renders once at the end.
  *
@@ -25,6 +28,8 @@
   var PANEL_T = 0.05; // wall panel thickness
   var ROD_R = 0.03; // rod radius: thick enough to read from the walk view
   var LANTERN_R = 0.16;
+  var MAIN_BOARD_COLOR = 0x062a6e; // main (hall) boards: reads blue from above
+  var STAND_BOARD_COLOR = 0x1c2127; // stand boards: reads slate grey from above
 
   function ec() {
     return typeof module !== 'undefined' ? null : window.EC;
@@ -60,6 +65,7 @@
 
     clearGroup(root.stands);
     clearGroup(root.rods);
+    clearGroup(root.boards);
 
     var wallMat = new THREE.MeshLambertMaterial({ color: 0xf7f7f4 });
     var rodMat = new THREE.MeshLambertMaterial({ color: 0x3a3a3a });
@@ -111,6 +117,20 @@
       rod.position.set((r.x1 + r.x2) / 2, H + ROD_R, (r.z1 + r.z2) / 2); // resting on the wall tops
       rod.userData = { kind: 'rod', fromStandId: r.fromStandId, toStandId: r.toStandId };
       root.rods.add(rod);
+    });
+
+    // ---- electrical boards ---------------------------------------------
+    var boardMats = {
+      main: new THREE.MeshLambertMaterial({ color: MAIN_BOARD_COLOR }),
+      stand: new THREE.MeshLambertMaterial({ color: STAND_BOARD_COLOR })
+    };
+    (layout.boards || []).forEach(function (b) {
+      var box = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), boardMats[b.kind === 'main' ? 'main' : 'stand']);
+      box.position.set(b.x, b.h / 2, b.z);
+      box.rotation.y = b.rot; // radians about +Y; w along X at rot 0
+      box.userData = { kind: 'board', boardId: b.id, boardKind: b.kind, standId: b.standId };
+      box.name = b.id;
+      root.boards.add(box);
     });
 
     if (typeof EC.api.render === 'function') EC.api.render();

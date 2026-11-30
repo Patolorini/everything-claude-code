@@ -8,7 +8,10 @@
 // ceiling hidden from above, drag pan, wheel and touch-pinch zoom, no leaked
 // requestAnimationFrame loops), the wall editor (EC.editor API, "Pareti"
 // tool, real mouse drags of a wall body / endpoint / rotate handle that must
-// not pan the view, R, Canc, "Aggiungi parete", Snap) and saves screenshots to SMOKE_OUT_DIR
+// not pan the view, R, Canc, "Aggiungi parete", Snap; no rebuild while a drag
+// changes nothing, R/Canc ignored mid-drag), the electrical boards ("Quadretti"
+// tool, board API, main-board lock, size panel, per-stand list, distance label,
+// real board drags, leak-free rebuild with boards) and saves screenshots to SMOKE_OUT_DIR
 // (default: os.tmpdir()).
 //
 // Run: node espocentro-3d/tests/smoke.mjs
@@ -31,6 +34,7 @@ const topPath = path.join(outDir, 'espocentro-smoke-top.png');
 const walkPath = path.join(outDir, 'espocentro-smoke-walk.png');
 const editPath = path.join(outDir, 'espocentro-smoke-edit.png');
 const editAfterPath = path.join(outDir, 'espocentro-smoke-edit-after.png');
+const boardsPath = path.join(outDir, 'espocentro-smoke-boards.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -377,6 +381,350 @@ async function checkEditor(page) {
   for (const p of problems) fail(p);
 }
 
+// ---- wall editor rulings: no rebuild without change, keys ignored mid-drag --
+async function checkWallDragRulings(page) {
+  const problems = [];
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.state.layout = EC.initialLayout();
+    EC.state.selection = null;
+    EC.rebuild();
+  });
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]');
+  if (!(await page.evaluate(() => window.EC.editor.isActive()))) await page.click('#toolbar [data-tool="walls"]');
+  const r = await page.evaluate(() => {
+    const EC = window.EC;
+    const c = document.getElementById('view');
+    const w0 = Object.assign({}, EC.state.layout.walls.find((w) => w.id === 's4-w2'));
+    const v = new THREE.Vector3((w0.x1 + w0.x2) / 2, EC.CONFIG.wallHeight, (w0.z1 + w0.z2) / 2).project(EC.getActiveCamera());
+    const rect = c.getBoundingClientRect();
+    const x = rect.left + (v.x + 1) / 2 * rect.width;
+    const y = rect.top + (1 - v.y) / 2 * rect.height;
+    const ev = (type, px, py) => c.dispatchEvent(new PointerEvent(type, {
+      pointerId: 21, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+      clientX: px, clientY: py, bubbles: true, cancelable: true
+    }));
+    const orig = EC.rebuild;
+    let n = 0;
+    EC.rebuild = function () { n++; return orig.apply(this, arguments); };
+    try {
+      ev('pointerdown', x, y);
+      ev('pointermove', x + 20, y);
+      ev('pointermove', x + 40, y);
+      const afterMove = n;
+      const w1 = Object.assign({}, EC.state.layout.walls.find((w) => w.id === 's4-w2'));
+      ev('pointermove', x + 40, y);
+      ev('pointermove', x + 40, y);
+      ev('pointermove', x + 40, y);
+      const sameSpot = n - afterMove;
+      const count = EC.state.layout.walls.length;
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', key: 'r', bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Delete', key: 'Delete', bubbles: true, cancelable: true }));
+      const w2 = EC.state.layout.walls.find((w) => w.id === 's4-w2');
+      const keysChanged = !w2 || EC.state.layout.walls.length !== count || ['x1', 'z1', 'x2', 'z2'].some((k) => w2[k] !== w1[k]);
+      ev('pointerup', x + 40, y);
+      return { afterMove, sameSpot, keysChanged, moved: w1.x1 !== w0.x1 };
+    } finally {
+      EC.rebuild = orig;
+    }
+  });
+  if (!r.moved || r.afterMove < 1) problems.push('synthetic wall drag did not move the wall: ' + JSON.stringify(r));
+  if (r.sameSpot !== 0) problems.push('wall drag rebuilt ' + r.sameSpot + ' times without any change in the wall coordinates');
+  if (r.keysChanged) problems.push('R / Delete changed the wall during a wall drag');
+  await page.click('#toolbar [data-tool="walls"]'); // tool off again
+  for (const p of problems) fail(p);
+}
+
+// ---- electrical boards (Task 8) ---------------------------------------------
+async function checkBoards(page) {
+  const problems = [];
+  const api = await page.evaluate(() => {
+    const e = window.EC.editor;
+    return !!e && ['addBoard', 'moveBoard', 'deleteBoard', 'setBoardSize'].every((k) => typeof e[k] === 'function');
+  });
+  if (!api) { fail('EC.editor board API missing (addBoard, moveBoard, deleteBoard, setBoardSize)'); return; }
+
+  const fresh = () => page.evaluate(() => {
+    const EC = window.EC;
+    EC.state.layout = EC.initialLayout();
+    EC.state.selection = null;
+    EC.editor.setMainUnlocked(false);
+    EC.rebuild();
+  });
+  const board = (id) => page.evaluate((bid) => {
+    const b = window.EC.state.layout.boards.find((x) => x.id === bid);
+    return b ? Object.assign({}, b) : null;
+  }, id);
+  const info = () => page.evaluate(() => {
+    const EC = window.EC;
+    const t = EC.nav.topCamera;
+    const meshes = [];
+    EC.api.root.boards.traverse((o) => { if (o.isMesh && o.userData.kind === 'board') meshes.push(o.userData.boardId); });
+    const vis = (sel) => { const el = document.querySelector(sel); if (!el || el.hidden) return false; const r = el.getBoundingClientRect(); return getComputedStyle(el).display !== 'none' && r.width > 0 && r.height > 0; };
+    const label = document.getElementById('board-label');
+    const lr = label ? label.getBoundingClientRect() : null;
+    return {
+      count: EC.state.layout.boards.length,
+      meshes,
+      selection: EC.state.selection,
+      centre: { x: t.position.x, z: t.position.z },
+      pxPerM: document.getElementById('view').clientWidth / (t.right - t.left),
+      toolVisible: vis('#toolbar [data-tool="boards"]'),
+      panelVisible: vis('#boards-panel'),
+      boardsActive: EC.editor.isBoardsActive(),
+      wallsActive: EC.editor.isActive(),
+      labelVisible: vis('#board-label'),
+      labelText: label ? label.textContent : null,
+      labelRect: lr ? { x: lr.left + lr.width / 2, y: lr.bottom } : null,
+      list: Array.from(document.querySelectorAll('#board-list [data-board-id]')).map((el) => el.getAttribute('data-board-id'))
+    };
+  });
+  const screenOf = (x, z, y) => page.evaluate(([px, pz, py]) => {
+    const EC = window.EC;
+    const v = new THREE.Vector3(px, py, pz).project(EC.getActiveCamera());
+    const r = document.getElementById('view').getBoundingClientRect();
+    return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+  }, [x, z, y === undefined ? 0 : y]);
+
+  // ---- brief Step 1: programmatic API ----
+  await fresh();
+  const r = await page.evaluate(() => {
+    const EC = window.EC;
+    const H = EC.CONFIG.hall;
+    const S = EC.CONFIG.boardSize;
+    const ed = EC.editor;
+    const get = (id) => EC.state.layout.boards.find((b) => b.id === id);
+    const meshes = () => { const m = []; EC.api.root.boards.traverse((o) => { if (o.isMesh && o.userData.kind === 'board') m.push(o); }); return m; };
+    const out = { problems: [] };
+    const n0 = EC.state.layout.boards.length;
+    if (n0 !== 2) out.problems.push('initial boards ' + n0 + ' != 2');
+    const id = ed.addBoard('s1', 5, 5);
+    if (typeof id !== 'string' || !id) { out.problems.push('addBoard did not return an id: ' + id); return out; }
+    if (EC.state.layout.boards.length !== 3) out.problems.push("addBoard('s1',5,5): boards " + EC.state.layout.boards.length + ' != 3');
+    const b = get(id);
+    if (!b || b.kind !== 'stand' || b.standId !== 's1' || b.w !== S.w || b.d !== S.d || b.h !== S.h) out.problems.push('added board is not a s1 stand board of CONFIG.boardSize: ' + JSON.stringify(b));
+    if (meshes().length !== 3 || !meshes().some((m) => m.userData.boardId === id)) out.problems.push('root.boards meshes do not match the layout after addBoard');
+    if (ed.addBoard('', 5, 5) !== null || ed.addBoard('s1', NaN, 5) !== null) out.problems.push('addBoard accepted a bad stand id or coordinate');
+
+    if (ed.moveBoard(id, -9, 99) !== true) out.problems.push('moveBoard(-9,99) did not return true');
+    const m = get(id);
+    if (!(m.x >= 0 && m.x <= H.length && m.z >= 0 && m.z <= H.width)) out.problems.push('moveBoard(-9,99) left the board outside the hall: ' + JSON.stringify(m));
+    if (m.x !== 0 || m.z !== H.width) out.problems.push('moveBoard(-9,99) not clamped to (0, ' + H.width + '): ' + JSON.stringify(m));
+
+    const main = Object.assign({}, get('main-1'));
+    if (ed.moveBoard('main-1', 10, 10) !== false) out.problems.push('locked main board accepted moveBoard');
+    if (ed.setBoardSize('main-1', 1, 1, 1) !== false) out.problems.push('locked main board accepted setBoardSize');
+    if (ed.deleteBoard('main-1') !== false) out.problems.push('locked main board accepted deleteBoard');
+    if (JSON.stringify(get('main-1')) !== JSON.stringify(main)) out.problems.push('locked main board changed');
+
+    if (ed.setBoardSize(id, 0.8, 0.4, 1.5) !== true) out.problems.push('setBoardSize(0.8,0.4,1.5) refused');
+    const sz = get(id);
+    if (sz.w !== 0.8 || sz.d !== 0.4 || sz.h !== 1.5) out.problems.push('setBoardSize did not apply: ' + JSON.stringify(sz));
+    const mesh = meshes().find((o) => o.userData.boardId === id);
+    if (!mesh || Math.abs(mesh.geometry.parameters.height - 1.5) > 1e-9) out.problems.push('board mesh not rebuilt with the new height');
+    for (const bad of [[0, 1, 1], [1, -1, 1], [1, 1, NaN], [Infinity, 1, 1]]) {
+      if (ed.setBoardSize(id, bad[0], bad[1], bad[2]) !== false) out.problems.push('setBoardSize accepted ' + JSON.stringify(bad));
+    }
+    if (get(id).w !== 0.8) out.problems.push('rejected setBoardSize changed the board');
+
+    if (ed.deleteBoard('no-such-board') !== false) out.problems.push('deleteBoard(unknown) did not return false');
+    if (ed.deleteBoard(id) !== true || get(id) || EC.state.layout.boards.length !== 2) out.problems.push('deleteBoard did not remove the board');
+    if (meshes().length !== 2) out.problems.push('board meshes ' + meshes().length + ' != 2 after deleteBoard');
+    out.valid = EC.parseLayout(EC.serialize(EC.state.layout)).ok;
+    if (!out.valid) out.problems.push('layout invalid after board API edits');
+    return out;
+  });
+  problems.push(...r.problems);
+
+  // ---- tool UI ----
+  await fresh();
+  await page.evaluate(() => window.EC.setMode('walk'));
+  let s = await info();
+  if (s.toolVisible) problems.push('"Quadretti" visible in walk mode');
+  await page.click('#toolbar [data-mode="top"]');
+  await page.click('#toolbar [data-mode="top"]');
+  s = await info();
+  if (!s.toolVisible) problems.push('"Quadretti" not visible in top view');
+  if (s.boardsActive || s.panelVisible) problems.push('boards tool active before "Quadretti" was clicked');
+  // Pareti -> Quadretti -> Pareti: the tools exclude each other.
+  await page.click('#toolbar [data-tool="walls"]');
+  await page.click('#toolbar [data-tool="boards"]');
+  s = await info();
+  if (!s.boardsActive || !s.panelVisible || s.wallsActive) problems.push('"Quadretti" did not take over from "Pareti": ' + JSON.stringify({ b: s.boardsActive, p: s.panelVisible, w: s.wallsActive }));
+  await page.click('#toolbar [data-tool="walls"]');
+  s = await info();
+  if (s.boardsActive || !s.wallsActive) problems.push('"Pareti" did not take over from "Quadretti"');
+  await page.click('#toolbar [data-tool="walls"]');
+  await page.click('#toolbar [data-tool="boards"]');
+  s = await info();
+  if (!s.boardsActive || s.wallsActive) problems.push('could not switch back to "Quadretti"');
+
+  // Main boards: locked until "Sblocca quadri principali" is ticked.
+  await page.check('#unlock-main');
+  if ((await page.evaluate(() => window.EC.editor.moveBoard('main-1', 10, 10))) !== true) problems.push('unlocked main board refused moveBoard');
+  await page.uncheck('#unlock-main');
+  if ((await page.evaluate(() => window.EC.editor.moveBoard('main-1', 12, 12))) !== false) problems.push('main board moved after re-locking');
+  await fresh();
+
+  // "Aggiungi quadretto" with nothing selected goes to stand s1.
+  await page.click('#add-board');
+  s = await info();
+  const firstId = s.selection && s.selection.type === 'board' ? s.selection.id : null;
+  const first = firstId && (await board(firstId));
+  if (!first || first.standId !== 's1' || s.count !== 3) problems.push('"Aggiungi quadretto" without a selection did not add a board to s1: ' + JSON.stringify(s.selection));
+  // With a s1 board selected, two more go to the same stand; the list shows them.
+  await page.click('#add-board');
+  await page.click('#add-board');
+  s = await info();
+  const s1Boards = await page.evaluate(() => window.EC.state.layout.boards.filter((b) => b.standId === 's1').map((b) => b.id));
+  if (s1Boards.length !== 3) problems.push('expected 3 boards on s1, got ' + s1Boards.length);
+  if (JSON.stringify([...s.list].sort()) !== JSON.stringify([...s1Boards].sort())) problems.push('board list ' + JSON.stringify(s.list) + ' != s1 boards ' + JSON.stringify(s1Boards));
+  // A board on another stand: the list follows the selected stand.
+  const s3Id = await page.evaluate(() => window.EC.editor.addBoard('s3', 21, 9.8));
+  await page.evaluate((id) => window.EC.editor.selectBoard(id), s3Id);
+  s = await info();
+  if (JSON.stringify(s.list) !== JSON.stringify([s3Id])) problems.push('board list for s3 is ' + JSON.stringify(s.list));
+
+  // Label: 2 m from the hall edge reads "2.00 m".
+  await page.evaluate((id) => { window.EC.editor.moveBoard(id, 35, 2); window.EC.editor.selectBoard(id); }, firstId);
+  s = await info();
+  if (!s.labelVisible) problems.push('distance label not visible for the selected board');
+  const m = /^Parete: (\d+\.\d\d) m · Bordo: (\d+\.\d\d) m$/.exec(s.labelText || '');
+  if (!m) problems.push('label text does not match "Parete: X.XX m · Bordo: Y.YY m": ' + JSON.stringify(s.labelText));
+  else if (m[2] + ' m' !== '2.00 m') problems.push('hall-edge part of the label is ' + m[2] + ' m, expected 2.00 m');
+  const anchor = await screenOf(35, 2, 0);
+  if (!s.labelRect || Math.abs(s.labelRect.x - anchor.x) > 4 || s.labelRect.y > anchor.y + 1 || s.labelRect.y < anchor.y - 80) problems.push('label not placed just above the board: ' + JSON.stringify([s.labelRect, anchor]));
+  console.log('board label: ' + s.labelText);
+
+  // Size panel: valid input applies, invalid input is rejected.
+  await page.fill('#board-w', '0.9');
+  await page.dispatchEvent('#board-w', 'change');
+  if ((await board(firstId)).w !== 0.9) problems.push('size panel did not set w = 0.9');
+  for (const bad of ['0', '-1', 'abc', '', '1e999']) {
+    // Set the raw value (a number input sanitises 'abc' to ''), then commit it.
+    await page.evaluate((v) => {
+      const el = document.getElementById('board-d');
+      el.value = v;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }, bad);
+    if ((await board(firstId)).d !== 0.3) problems.push('size panel accepted d = ' + JSON.stringify(bad));
+  }
+  if ((await page.inputValue('#board-d')) !== '0.3') problems.push('rejected size input not reset to the board value');
+  // Typing in the inputs never triggers the board shortcuts.
+  await page.focus('#board-h');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('KeyR');
+  const typed = await board(firstId);
+  if (!typed || typed.rot !== 0) problems.push('Backspace / R typed into a size input edited the board');
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.evaluate((id) => window.EC.editor.selectBoard(id), firstId);
+
+  // Real mouse drag of a board: moves it, shows the label, never pans the view.
+  await page.mouse.move(640, 360);
+  const target = await board(firstId);
+  let at = await screenOf(target.x, target.z, target.h);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.wheel(0, -400);
+  await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(50);
+  at = await screenOf(target.x, target.z, target.h);
+  s = await info();
+  const centre0 = s.centre;
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 40, at.y + 20, { steps: 5 });
+  await page.mouse.move(at.x + 80, at.y + 40, { steps: 5 });
+  const mid = await info();
+  await page.mouse.up();
+  s = await info();
+  const moved = await board(firstId);
+  const ex = 80 / s.pxPerM;
+  const ez = 40 / s.pxPerM;
+  if (!mid.labelVisible || !/Bordo: \d+\.\d\d m$/.test(mid.labelText || '')) problems.push('label not shown while dragging a board: ' + JSON.stringify(mid.labelText));
+  if (!(Math.abs(moved.x - target.x - ex) <= 0.15 && Math.abs(moved.z - target.z - ez) <= 0.15)) problems.push('board drag moved by ' + JSON.stringify([moved.x - target.x, moved.z - target.z]) + ', expected about ' + JSON.stringify([ex, ez]));
+  if (Math.abs(s.centre.x - centre0.x) > 1e-9 || Math.abs(s.centre.z - centre0.z) > 1e-9) problems.push('top view panned while dragging a board');
+  if (!s.selection || s.selection.type !== 'board' || s.selection.id !== firstId) problems.push('dragged board not selected: ' + JSON.stringify(s.selection));
+  console.log('board drag: ' + firstId + ' (' + target.x + ', ' + target.z + ') -> (' + moved.x + ', ' + moved.z + ')');
+
+  // A locked main board can be selected but not dragged.
+  const mainBefore = await board('main-1');
+  await page.click('#toolbar [data-mode="top"]'); // reset view
+  const mAt = await screenOf(mainBefore.x, mainBefore.z, mainBefore.h);
+  await page.mouse.move(mAt.x, mAt.y);
+  await page.mouse.down();
+  await page.mouse.move(mAt.x + 60, mAt.y - 30, { steps: 6 });
+  await page.mouse.up();
+  const mainAfter = await board('main-1');
+  s = await info();
+  if (mainAfter.x !== mainBefore.x || mainAfter.z !== mainBefore.z) problems.push('locked main board was dragged');
+  if (!s.selection || s.selection.id !== 'main-1') problems.push('click on a main board did not select it: ' + JSON.stringify(s.selection));
+
+  // R rotates the selected stand board by 90 degrees, Canc deletes it.
+  await page.evaluate((id) => window.EC.editor.selectBoard(id), firstId);
+  await page.keyboard.press('KeyR');
+  const rotated = await board(firstId);
+  if (Math.abs(rotated.rot - Math.PI / 2) > 1e-9) problems.push('R rotated the board to ' + rotated.rot + ', expected pi/2');
+  const nBefore = (await info()).count;
+  await page.keyboard.press('Delete');
+  s = await info();
+  if (s.count !== nBefore - 1 || (await board(firstId))) problems.push('Delete did not remove the selected board');
+  if (s.selection !== null || s.labelVisible) problems.push('selection/label not cleared after deleting the board');
+
+  // Leak check with several boards, in the fitted top view (everything drawn).
+  await page.click('#toolbar [data-mode="top"]');
+  const leak = await page.evaluate(() => {
+    const EC = window.EC;
+    const ids = [];
+    for (let i = 0; i < 4; i++) ids.push(EC.editor.addBoard('s5', 33.8 + i * 0.8, 8.5 + (i % 2) * 2.5));
+    EC.api.render();
+    const m0 = { g: EC.api.renderer.info.memory.geometries, t: EC.api.renderer.info.memory.textures };
+    for (let i = 0; i < 5; i++) EC.rebuild();
+    EC.api.render();
+    const m1 = { g: EC.api.renderer.info.memory.geometries, t: EC.api.renderer.info.memory.textures };
+    let meshes = 0;
+    EC.api.root.boards.traverse((o) => { if (o.isMesh && o.userData.kind === 'board') meshes++; });
+    return { m0, m1, meshes, boards: EC.state.layout.boards.length, ok: ids.every((x) => typeof x === 'string') };
+  });
+  if (!leak.ok) problems.push('addBoard on s5 failed');
+  if (leak.m0.g !== leak.m1.g || leak.m0.t !== leak.m1.t) problems.push('rebuild with boards leaks GPU memory: ' + JSON.stringify([leak.m0, leak.m1]));
+  if (leak.meshes !== leak.boards) problems.push('board meshes ' + leak.meshes + ' != boards ' + leak.boards);
+  console.log('boards: ' + leak.boards + ' boards, memory ' + JSON.stringify(leak.m1) + ' stable over 5 rebuilds');
+
+  // Screenshot: zoom on stand s5 with its boards, one selected with its label.
+  const sel = await page.evaluate(() => {
+    const EC = window.EC;
+    const id = EC.state.layout.boards.filter((b) => b.standId === 's5')[1].id;
+    EC.editor.selectBoard(id);
+    return EC.state.layout.boards.find((b) => b.id === id);
+  });
+  await page.evaluate(() => window.EC.editor.rotateBoard(window.EC.state.selection.id));
+  const sAt = await screenOf(sel.x, sel.z, 0);
+  await page.mouse.move(sAt.x, sAt.y);
+  for (let i = 0; i < 2; i++) await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(50);
+  s = await info();
+  if (!s.labelVisible) problems.push('label hidden for the selected board in the screenshot view');
+  await page.screenshot({ path: boardsPath });
+  console.log('boards (stand s5 with boards and label): ' + boardsPath);
+
+  // Walk mode hides the tool, the panel and the label.
+  await page.evaluate(() => window.EC.setMode('walk'));
+  s = await info();
+  if (s.toolVisible || s.panelVisible || s.labelVisible) problems.push('boards tool/panel/label visible in walk mode');
+  const nw = s.count;
+  await page.keyboard.press('Delete');
+  if ((await info()).count !== nw) problems.push('Delete removed a board in walk mode');
+  await page.evaluate(() => window.EC.setMode('top'));
+  // Deselecting hides the label.
+  await page.evaluate(() => window.EC.editor.selectBoard(null));
+  if ((await info()).labelVisible) problems.push('label still visible with no selection');
+
+  const v = await page.evaluate(() => window.EC.parseLayout(window.EC.serialize(window.EC.state.layout)).ok);
+  if (!v) problems.push('layout invalid after board editing');
+  for (const p of problems) fail(p);
+}
+
 async function main() {
   if (!fs.existsSync(indexPath)) {
     fail('index.html not found at ' + indexPath);
@@ -583,6 +931,8 @@ async function main() {
       console.log('stands view: ' + standsPath);
       await checkNavigation(page);
       await checkEditor(page);
+      await checkWallDragRulings(page);
+      await checkBoards(page);
     }
     console.log('scene: walls=' + report.walls + ' standWalls=' + report.standWalls + ' rods=' + report.rods +
       ' lanterns=' + report.lanterns + ' memory=' + JSON.stringify(report.memory) + ' camera=' + JSON.stringify(report.camera));
