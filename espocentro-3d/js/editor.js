@@ -38,7 +38,7 @@
  *   on, in top view: a click picks a wall (raycast of the active camera
  *   against stand wall meshes only - lanterns and rods are ignored - falling
  *   back to the nearest wall within a few pixels), dragging its body moves
- *   it, the round endpoint handles stretch it, the rotate handle turns it
+ *   it, the square endpoint handles stretch it, the round rotate handle turns it
  *   (15 degree steps with snap on); R rotates by 15 degrees, Canc/Delete
  *   deletes (both ignored while a wall is being dragged). A drag step that
  *   leaves the wall's coordinates unchanged commits and rebuilds nothing.
@@ -197,7 +197,17 @@
   }
 
   var core = { move: move, stretch: stretch, rotate: rotate, remove: remove, add: add };
-  var API = { editorCore: core };
+  // Overlay colours (hex): neutral greys, so only the boards carry colour.
+  var OVERLAY_COLORS = {
+    highlight: 0x262626, // dark band over the white panels and the grey floor
+    stem: 0x262626,
+    endpoint: 0xffffff,
+    endpointRing: 0x1e1e1e,
+    rotate: 0x1e1e1e,
+    rotateRing: 0xffffff
+  };
+
+  var API = { editorCore: core, OVERLAY_COLORS: OVERLAY_COLORS };
 
   if (typeof module !== 'undefined') {
     module.exports = API;
@@ -268,13 +278,13 @@
     }
     var box = new THREE.BoxGeometry(1, 1, 1);
     var disc = new THREE.CylinderGeometry(1, 1, 1, 24);
-    var highlight = new THREE.Mesh(box, overlayMat(0xf2b234, 0.85));
-    var stem = new THREE.Mesh(box, overlayMat(0x2b7de9, 0.9));
-    var ring = overlayMat(0x1d1f22, 1);
-    function handle(color) {
+    var highlight = new THREE.Mesh(box, overlayMat(OVERLAY_COLORS.highlight, 0.85));
+    var stem = new THREE.Mesh(box, overlayMat(OVERLAY_COLORS.stem, 0.9));
+    var square = new THREE.BoxGeometry(1.7, 1, 1.7); // about the disc's area
+    function handle(color, ringColor, geo) {
       var g = new THREE.Group();
-      var outer = new THREE.Mesh(disc, ring);
-      var inner = new THREE.Mesh(disc, overlayMat(color, 1));
+      var outer = new THREE.Mesh(geo, overlayMat(ringColor, 1));
+      var inner = new THREE.Mesh(geo, overlayMat(color, 1));
       inner.scale.set(0.7, 1, 0.7);
       inner.position.y = 0.01;
       outer.renderOrder = 11;
@@ -282,10 +292,12 @@
       g.add(outer, inner);
       return g;
     }
-    // Amber/blue, so the handles never read as the red/white lanterns.
-    var h1 = handle(0xf2b234);
-    var h2 = handle(0xf2b234);
-    var hr = handle(0x2b7de9);
+    // All grey, so shape tells them apart (and from the round lanterns seen
+    // from above): endpoints are light squares in a dark border, the rotate
+    // handle is a dark disc in a light ring.
+    var h1 = handle(OVERLAY_COLORS.endpoint, OVERLAY_COLORS.endpointRing, square);
+    var h2 = handle(OVERLAY_COLORS.endpoint, OVERLAY_COLORS.endpointRing, square);
+    var hr = handle(OVERLAY_COLORS.rotate, OVERLAY_COLORS.rotateRing, disc);
     highlight.renderOrder = 10;
     stem.renderOrder = 10;
     overlay.add(highlight, stem, h1, h2, hr);

@@ -4,6 +4,13 @@ Modello 3D percorribile del Padiglione A (70 x 19,5 m, altezza 6,5 m) con gli
 stand, le pareti modificabili e i quadretti elettrici. Le misure sono
 provvisorie (vedi sotto) e il titolo nella pagina lo ricorda.
 
+La struttura (muri in mattoni, pavimento, soffitto, travi, luci, stand,
+lanterne, aste, uscite, bar, porte dei WC) è tutta in scala di grigi: gli unici
+colori nella scena sono i quadretti elettrici (quadri principali blu, quadretti
+degli stand arancioni, evidenziazione del quadretto selezionato azzurra o
+rossa se bloccato) e i segnali rossi degli avvisi. I pulsanti e i pannelli
+della pagina non cambiano.
+
 ## Come aprirlo
 
 Doppio clic su `index.html`. Non serve un server né una connessione:
@@ -24,7 +31,8 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
 
 **Pareti** (nella vista dall'alto)
 - clic su una parete per selezionarla, trascinala per spostarla
-- le maniglie gialle alle estremità la allungano, quella blu la ruota
+- le maniglie quadrate bianche alle estremità la allungano, quella rotonda
+  scura (con il bordo bianco) la ruota
 - R ruota di 15 gradi, Canc la elimina, "Aggiungi parete" ne crea una da 3 m
 - senza una parete selezionata "Aggiungi parete" inizia un nuovo stand: per
   allungare uno stand esistente selezionare prima una sua parete
@@ -41,7 +49,8 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
 - l'etichetta indica la distanza dal bordo del quadretto (il suo ingombro, non
   il centro) alla parete più vicina e al bordo del padiglione: 0,00 m quando
   lo tocca, per esempio "Parete: 4,70 m · Bordo: 2,00 m"
-- i due quadri principali (blu) sono bloccati: "Sblocca quadri principali" per spostarli
+- i due quadri principali (blu) sono bloccati: "Sblocca quadri principali" per spostarli;
+  i quadretti degli stand sono arancioni
 
 ## Avvisi
 
@@ -84,7 +93,7 @@ Z lungo il lato corto da 0 a 19,5; il lato lungo sinistro è z = 0):
 | Padiglione | `hall` | 70 x 19,5 x 6,5 m |
 | Altezza pareti stand | `wallHeight` | 2,5 m |
 | Uscite | `exits` (`x`, `z` = centro, `width`) | x 4 e 66 su z = 0, x 57 su z = 19,5; larghe 3 m |
-| WC | `wcs` (`x`, `z` = centro, `w`, `d`) | x 2 e 68, z 18,5; 3 x 2 m |
+| WC | `wcs` (`x`, `z`) e `wcDoor` (`w`, `h`) | porte chiuse nel muro z = 19,5 a x 2 e 68; 0,9 x 2,1 m |
 | Bar | `bar` | x 60, z 18,5; 3 x 1 m |
 | Quadri principali | `mainBoards` | x 4 e 66, z 19,2 |
 | Dimensione quadretti | `boardSize` | 0,6 x 0,3 x 1,2 m |
@@ -103,7 +112,10 @@ quadretti come erano; se si cambiano le misure del padiglione conviene usare
 
 - La camminata funziona solo su computer (serve il blocco del puntatore);
   su telefono e tablet la pagina si apre nella vista dall'alto.
-- Camminando si urta contro pareti, WC e bar, ma non contro i quadretti.
+- Camminando si urta contro pareti e bar, ma non contro i quadretti.
+- I WC sono porte chiuse con la scritta "WC" nel muro lungo z = 19,5 (non
+  stanze): non sono uscite, non aprono il muro e non generano avvisi; la stanza
+  dietro non è modellata.
 - Gli stand B/C/F, la galleria e le aste tra file diverse non sono modellati.
 
 ## Test

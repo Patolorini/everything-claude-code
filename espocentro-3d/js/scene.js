@@ -4,12 +4,20 @@
  * EC.createScene(canvas) -> {scene, camera, renderer, root, render}
  * - root = {hall, stands, rods, boards}: THREE.Group containers. hall holds the
  *   fixed building (floor, brick walls with exit openings, ceiling, beams,
- *   light strips, exit signs, WC and bar blocks); the other three start empty
- *   and are filled by later tasks.
+ *   light strips, exit signs, WC doors and the bar block); the other three
+ *   start empty and are filled by later tasks.
  * - Tags in userData.kind for queries/tests: 'wall' (every brick wall mesh,
- *   lintels included), 'exitSign' (one group per exit), 'wc' (one group per
- *   WC, positioned at its CONFIG centre on the floor), 'bar' (one group at
- *   CONFIG.bar).
+ *   lintels included), 'exitSign' (one group per exit), 'wcDoor' (the door
+ *   leaf mesh of each WC, userData.wcId), 'bar' (one group at CONFIG.bar).
+ * - Every structural colour is a neutral grey (R = G = B) from PALETTE, the
+ *   canvas textures included; only the electrical boards (stands.js) and the
+ *   warning markers (warnings.js) are coloured.
+ * - WC doors: wcDoorRect(wc, cfg) -> {x, x0, x1, y0, y1, w, h, z, side} is the
+ *   closed door of a WC on the inner face of the z = hall.width wall, centred
+ *   on wc.x, CONFIG.wcDoor sized (pure, Node and browser). The door is drawn
+ *   in front of the solid wall (frame, leaf lettered 'WC', handle): it is not
+ *   an exit, does not open the wall and is not an obstacle (the walker stops
+ *   at the wall anyway).
  * - Hall walls sit OUTSIDE the 70 x 19.5 interior (inner faces on x=0, x=70,
  *   z=0, z=19.5). Each exit is a real opening exit.width wide, DOOR_H tall,
  *   with a brick lintel above it.
@@ -26,8 +34,53 @@
   var EYE_H = 1.7;
   var BEAM_PITCH = 5; // exposed beams across Z every 5 m along X
 
+  // Structural colours (hex). Every entry must stay a neutral grey: see
+  // tests/palette.test.js and the smoke grey checks.
+  var PALETTE = {
+    background: 0xe4e4e4, // daylight seen through the exits
+    outsideGround: 0x8c8c8c, // ground beyond the exits (frames the top view)
+    mortar: 0xd2d2d2, // lighter than every brick, so the courses still read
+    brickShades: [0x8c8c8c, 0x808080, 0x9a9a9a, 0x747474, 0xa6a6a6, 0x6c6c6c, 0x949494],
+    brickSpeckle: 0x282828,
+    concrete: 0x9a9a9a,
+    concreteNoise: 0x828282, // darkest noise level; up to +50
+    concreteJoint: 0x464646,
+    exitSignBg: 0xf2f2f2,
+    exitSignText: 0x2e2e2e,
+    exitFrame: 0xe0e0e0,
+    exitFrameEmissive: 0x3c3c3c,
+    ceiling: 0x8a8a8a,
+    beam: 0x5a5a5a,
+    lightStrip: 0xf8f8f8,
+    barBody: 0x6a6a6a,
+    barLabelBg: 0x4a4a4a,
+    barLabelText: 0xffffff,
+    wcDoorLeaf: 0x7a7a7a,
+    wcDoorFrame: 0xd4d4d4,
+    wcDoorHandle: 0x2a2a2a,
+    wcDoorText: 0xf5f5f5,
+    lightSky: 0xffffff,
+    lightGround: 0x666666,
+    lightFill: 0xffffff
+  };
+
+  function css(hex) {
+    return '#' + hex.toString(16).padStart(6, '0');
+  }
+  function rgba(hex, a) {
+    return 'rgba(' + ((hex >> 16) & 255) + ',' + ((hex >> 8) & 255) + ',' + (hex & 255) + ',' + a + ')';
+  }
+
   function config() {
     return typeof module !== 'undefined' ? require('./config.js').CONFIG : window.EC.CONFIG;
+  }
+
+  // The closed door of a WC on the inner face of the z = hall.width wall.
+  function wcDoorRect(wc, cfg) {
+    var C = cfg || config();
+    var w = C.wcDoor.w;
+    var h = C.wcDoor.h;
+    return { x: wc.x, x0: wc.x - w / 2, x1: wc.x + w / 2, y0: 0, y1: h, w: w, h: h, z: C.hall.width, side: 'right' };
   }
 
   function makeCanvas(w, h) {
@@ -55,17 +108,16 @@
     var c = makeCanvas(W, H);
     var g = c.getContext('2d');
     var rand = rng(7);
-    g.fillStyle = '#cbbba3'; // mortar
+    g.fillStyle = css(PALETTE.mortar);
     g.fillRect(0, 0, W, H);
     var rows = 8;
     var cols = 4;
     var bw = W / cols;
     var bh = H / rows;
     var m = 4; // mortar joint in px
-    var palette = [
-      [196, 150, 104], [184, 136, 92], [207, 168, 122], [170, 118, 80],
-      [214, 182, 140], [160, 108, 74], [190, 158, 118]
-    ];
+    var palette = PALETTE.brickShades.map(function (hex) {
+      return [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
+    });
     for (var r = 0; r < rows; r++) {
       var off = (r % 2) * (bw / 2);
       for (var k = -1; k <= cols; k++) {
@@ -77,7 +129,7 @@
     }
     // Speckle for a fired-clay look.
     for (var i = 0; i < 6000; i++) {
-      g.fillStyle = 'rgba(60,35,20,' + (rand() * 0.12).toFixed(3) + ')';
+      g.fillStyle = rgba(PALETTE.brickSpeckle, (rand() * 0.12).toFixed(3));
       g.fillRect(rand() * W, rand() * H, 2, 2);
     }
     return c;
@@ -89,14 +141,15 @@
     var c = makeCanvas(S, S);
     var g = c.getContext('2d');
     var rand = rng(11);
-    g.fillStyle = '#9a9a96';
+    g.fillStyle = css(PALETTE.concrete);
     g.fillRect(0, 0, S, S);
+    var base = PALETTE.concreteNoise;
     for (var i = 0; i < 9000; i++) {
-      var v = Math.round(130 + rand() * 50);
-      g.fillStyle = 'rgba(' + v + ',' + v + ',' + (v - 3) + ',0.35)';
+      var v = Math.round(rand() * 50);
+      g.fillStyle = 'rgba(' + (((base >> 16) & 255) + v) + ',' + (((base >> 8) & 255) + v) + ',' + ((base & 255) + v) + ',0.35)';
       g.fillRect(rand() * S, rand() * S, 2, 2);
     }
-    g.strokeStyle = 'rgba(70,70,68,0.6)';
+    g.strokeStyle = rgba(PALETTE.concreteJoint, 0.6);
     g.lineWidth = 2;
     g.strokeRect(0, 0, S, S);
     return c;
@@ -115,6 +168,29 @@
     return c;
   }
 
+  // Door leaf face: grey leaf, a recessed panel outline and 'WC' at eye level.
+  // Aspect matches CONFIG.wcDoor (0.9 x 2.1 m).
+  function wcDoorCanvas() {
+    var W = 192;
+    var H = 448;
+    var c = makeCanvas(W, H);
+    var g = c.getContext('2d');
+    g.fillStyle = css(PALETTE.wcDoorLeaf);
+    g.fillRect(0, 0, W, H);
+    g.strokeStyle = css(PALETTE.wcDoorHandle);
+    g.globalAlpha = 0.35;
+    g.lineWidth = 3;
+    g.strokeRect(20, 20, W - 40, H * 0.42);
+    g.strokeRect(20, H * 0.42 + 40, W - 40, H * 0.58 - 60);
+    g.globalAlpha = 1;
+    g.fillStyle = css(PALETTE.wcDoorText);
+    g.font = 'bold 76px sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('WC', W / 2, H * 0.24);
+    return c;
+  }
+
   function createScene(canvas) {
     var THREE = window.THREE;
     var C = config();
@@ -127,7 +203,7 @@
     renderer.outputEncoding = THREE.sRGBEncoding;
 
     var scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xdfe8ee); // daylight seen through the exits
+    scene.background = new THREE.Color(PALETTE.background); // daylight seen through the exits
 
     var camera = new THREE.PerspectiveCamera(65, 1, 0.05, 250);
     camera.position.set(1, EYE_H, Wd / 2);
@@ -173,7 +249,7 @@
     // Outside ground beyond the exits, so openings read as doors to outdoors.
     var outside = new THREE.Mesh(
       new THREE.PlaneGeometry(L + 40, Wd + 40),
-      new THREE.MeshLambertMaterial({ color: 0x8f9a86 })
+      new THREE.MeshLambertMaterial({ color: PALETTE.outsideGround })
     );
     outside.rotation.x = -Math.PI / 2;
     outside.position.set(L / 2, -0.01, Wd / 2);
@@ -220,11 +296,11 @@
     wallBoxZ(0, Wd, 0, H, -WALL_T / 2);
     wallBoxZ(0, Wd, 0, H, L + WALL_T / 2);
 
-    // ---- exits: green frame + illuminated sign over each opening ---------
-    var signTex = new THREE.CanvasTexture(labelCanvas('USCITA  EXIT', '#13a538', '#ffffff', 512, 128));
+    // ---- exits: light frame + illuminated sign over each opening ---------
+    var signTex = new THREE.CanvasTexture(labelCanvas('USCITA  EXIT', css(PALETTE.exitSignBg), css(PALETTE.exitSignText), 512, 128));
     signTex.encoding = THREE.sRGBEncoding;
     var signMat = new THREE.MeshBasicMaterial({ map: signTex });
-    var frameMat = new THREE.MeshLambertMaterial({ color: 0x1f8f3a, emissive: 0x0b3d18 });
+    var frameMat = new THREE.MeshLambertMaterial({ color: PALETTE.exitFrame, emissive: PALETTE.exitFrameEmissive });
     C.exits.forEach(function (e) {
       var inward = e.side === 'left' ? 1 : -1;
       var faceZ = e.side === 'left' ? 0 : Wd;
@@ -237,7 +313,7 @@
       var sign = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.35), signMat);
       sign.position.set(0, DOOR_H + 0.35, 0.02);
       g.add(sign);
-      // Thin green door frame around the opening (posts + head), flush with the wall face.
+      // Thin light door frame around the opening (posts + head), flush with the wall face.
       var post = new THREE.BoxGeometry(0.08, DOOR_H, 0.06);
       var p1 = new THREE.Mesh(post, frameMat);
       p1.position.set(-e.width / 2 - 0.04, DOOR_H / 2, 0);
@@ -252,14 +328,14 @@
     // ---- ceiling, exposed beams, light strips ----------------------------
     var ceiling = new THREE.Mesh(
       new THREE.PlaneGeometry(L, Wd),
-      new THREE.MeshLambertMaterial({ color: 0x8c8a86, side: THREE.DoubleSide })
+      new THREE.MeshLambertMaterial({ color: PALETTE.ceiling, side: THREE.DoubleSide })
     );
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(L / 2, H, Wd / 2);
     ceiling.userData.kind = 'ceiling';
     root.hall.add(ceiling);
 
-    var beamMat = new THREE.MeshLambertMaterial({ color: 0x5d5a55 });
+    var beamMat = new THREE.MeshLambertMaterial({ color: PALETTE.beam });
     var beamGeo = new THREE.BoxGeometry(0.35, 0.6, Wd);
     for (var bx = BEAM_PITCH; bx < L; bx += BEAM_PITCH) {
       var beam = new THREE.Mesh(beamGeo, beamMat);
@@ -275,7 +351,7 @@
       root.hall.add(girder);
     });
 
-    var stripMat = new THREE.MeshBasicMaterial({ color: 0xfffbea });
+    var stripMat = new THREE.MeshBasicMaterial({ color: PALETTE.lightStrip });
     var stripGeo = new THREE.BoxGeometry(BEAM_PITCH - 1.2, 0.06, 0.25);
     [Wd / 6, Wd / 2, (5 * Wd) / 6].forEach(function (z) {
       for (var sx = BEAM_PITCH / 2; sx < L; sx += BEAM_PITCH) {
@@ -286,19 +362,19 @@
       }
     });
 
-    // ---- WC and bar blocks ----------------------------------------------
-    function labelledBlock(kind, text, x, z, w, d, h, color, labelBg) {
+    // ---- bar block --------------------------------------------------------
+    function labelledBlock(kind, text, x, z, w, d, h, color, labelBg, labelFg) {
       var g = new THREE.Group();
       g.position.set(x, 0, z);
       g.userData.kind = kind;
       var box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color: color }));
       box.position.y = h / 2;
       g.add(box);
-      var tex = new THREE.CanvasTexture(labelCanvas(text, labelBg, '#ffffff'));
+      var tex = new THREE.CanvasTexture(labelCanvas(text, labelBg, labelFg));
       tex.encoding = THREE.sRGBEncoding;
       var label = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(w * 0.8, 1.6), 0.6), new THREE.MeshBasicMaterial({ map: tex }));
-      // Label on the face pointing into the hall (blocks sit on the z=19.5 side
-      // in CONFIG; face -Z if the block is in the far half, +Z otherwise).
+      // Label on the face pointing into the hall (the bar sits on the z=19.5
+      // side in CONFIG; face -Z if the block is in the far half, +Z otherwise).
       var facesMinusZ = z > Wd / 2;
       label.position.set(0, Math.min(h - 0.4, 2), facesMinusZ ? -d / 2 - 0.01 : d / 2 + 0.01);
       if (facesMinusZ) label.rotation.y = Math.PI;
@@ -306,20 +382,57 @@
       root.hall.add(g);
       return g;
     }
+    labelledBlock('bar', 'BAR', C.bar.x, C.bar.z, C.bar.w, C.bar.d, 1.1, PALETTE.barBody, css(PALETTE.barLabelBg), css(PALETTE.barLabelText)).name = 'bar';
+
+    // ---- WC doors: closed doors in the z = 19.5 wall, not exits ----------
+    // Built in front of the solid wall (the wall keeps no gap): frame, leaf
+    // lettered 'WC' on its hall side, handle. The group is turned by pi so
+    // its local +Z (the lettered face) points into the hall (-Z).
+    var DOOR_T = 0.04; // leaf thickness
+    var FRAME_W = 0.08;
+    var FRAME_T = 0.07;
+    var doorTex = new THREE.CanvasTexture(wcDoorCanvas());
+    doorTex.encoding = THREE.sRGBEncoding;
+    doorTex.userData = { text: 'WC' };
+    var leafSide = new THREE.MeshLambertMaterial({ color: PALETTE.wcDoorLeaf });
+    var leafFront = new THREE.MeshLambertMaterial({ map: doorTex });
+    // BoxGeometry groups: +x, -x, +y, -y, +z (lettered), -z.
+    var leafMats = [leafSide, leafSide, leafSide, leafSide, leafFront, leafSide];
+    var doorFrameMat = new THREE.MeshLambertMaterial({ color: PALETTE.wcDoorFrame });
+    var handleMat = new THREE.MeshLambertMaterial({ color: PALETTE.wcDoorHandle });
     C.wcs.forEach(function (wc) {
-      var g = labelledBlock('wc', 'WC', wc.x, wc.z, wc.w, wc.d, 2.5, 0xd9dde2, '#2b5f9e');
-      g.userData.wcId = wc.id;
+      var d = wcDoorRect(wc, C);
+      var g = new THREE.Group();
+      g.position.set(d.x, 0, d.z);
+      g.rotation.y = Math.PI;
       g.name = wc.id;
+      g.userData.wcId = wc.id;
+      var leaf = new THREE.Mesh(new THREE.BoxGeometry(d.w, d.h, DOOR_T), leafMats);
+      leaf.position.set(0, d.h / 2, 0.005 + DOOR_T / 2); // just off the wall face
+      leaf.userData = { kind: 'wcDoor', wcId: wc.id };
+      leaf.name = wc.id + '-door';
+      var postGeo = new THREE.BoxGeometry(FRAME_W, d.h + FRAME_W, FRAME_T);
+      var p1 = new THREE.Mesh(postGeo, doorFrameMat);
+      p1.position.set(-d.w / 2 - FRAME_W / 2, (d.h + FRAME_W) / 2, FRAME_T / 2);
+      var p2 = new THREE.Mesh(postGeo, doorFrameMat);
+      p2.position.set(d.w / 2 + FRAME_W / 2, (d.h + FRAME_W) / 2, FRAME_T / 2);
+      var head = new THREE.Mesh(new THREE.BoxGeometry(d.w + 2 * FRAME_W, FRAME_W, FRAME_T), doorFrameMat);
+      head.position.set(0, d.h + FRAME_W / 2, FRAME_T / 2);
+      var plate = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.2, 0.012), handleMat);
+      plate.position.set(d.w / 2 - 0.1, 1.0, 0.005 + DOOR_T + 0.006);
+      var lever = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.025, 0.03), handleMat);
+      lever.position.set(d.w / 2 - 0.15, 1.03, 0.005 + DOOR_T + 0.03);
+      g.add(leaf, p1, p2, head, plate, lever);
+      root.hall.add(g);
     });
-    labelledBlock('bar', 'BAR', C.bar.x, C.bar.z, C.bar.w, C.bar.d, 1.1, 0x7a4a2a, '#a0522d').name = 'bar';
 
     // ---- lights ---------------------------------------------------------
-    scene.add(new THREE.HemisphereLight(0xfff8ec, 0x6b6660, 0.75));
+    scene.add(new THREE.HemisphereLight(PALETTE.lightSky, PALETTE.lightGround, 0.75));
     scene.add(new THREE.AmbientLight(0xffffff, 0.2));
     var sun = new THREE.DirectionalLight(0xffffff, 0.35);
     sun.position.set(20, 30, 5);
     scene.add(sun);
-    var fill = new THREE.DirectionalLight(0xfff2dd, 0.2);
+    var fill = new THREE.DirectionalLight(PALETTE.lightFill, 0.2);
     fill.position.set(60, 20, 25);
     scene.add(fill);
 
@@ -343,7 +456,7 @@
     return { scene: scene, camera: camera, renderer: renderer, root: root, render: render };
   }
 
-  var API = { createScene: createScene };
+  var API = { createScene: createScene, wcDoorRect: wcDoorRect, PALETTE: PALETTE };
 
   if (typeof module !== 'undefined') module.exports = API; else window.EC = Object.assign(window.EC || {}, API);
 })();

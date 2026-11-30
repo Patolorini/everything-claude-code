@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const { moveWithCollision } = require(path.join(__dirname, '../js/walk.js'));
+const { moveWithCollision, fixedObstacles } = require(path.join(__dirname, '../js/walk.js'));
 const { distPointToSegment } = require(path.join(__dirname, '../js/geometry.js'));
 const { CONFIG } = require(path.join(__dirname, '../js/config.js'));
 const HALL = CONFIG.hall;
@@ -114,4 +114,38 @@ test('does not mutate its inputs', () => {
   const snap = JSON.stringify({ pos, delta, walls });
   moveWithCollision(pos, delta, walls, HALL);
   assert.equal(JSON.stringify({ pos, delta, walls }), snap);
+});
+
+// ---- fixed obstacles: bar only, the WCs are doors in the wall (2026-11-30) ---
+
+test('fixedObstacles: the four sides of the bar counter, nothing else', () => {
+  const segs = fixedObstacles(CONFIG);
+  assert.equal(segs.length, 4);
+  const b = CONFIG.bar;
+  for (const s of segs) {
+    for (const [x, z] of [[s.x1, s.z1], [s.x2, s.z2]]) {
+      assert.ok(near(Math.abs(x - b.x), b.w / 2) || near(Math.abs(z - b.z), b.d / 2), 'segment end on the bar outline');
+      assert.ok(Math.abs(x - b.x) <= b.w / 2 + 1e-9 && Math.abs(z - b.z) <= b.d / 2 + 1e-9);
+    }
+  }
+});
+
+test('the walker can now stand where the old WC blocks were (up to the wall)', () => {
+  const obstacles = fixedObstacles(CONFIG);
+  for (const wc of CONFIG.wcs) {
+    const p = moveWithCollision({ x: wc.x, z: 15 }, { x: 0, z: 5 }, obstacles, HALL);
+    assert.ok(near(p.x, wc.x, 1e-6), 'no sideways push at ' + wc.id + ', x=' + p.x);
+    assert.ok(near(p.z, HALL.width - 0.3, 1e-6), 'reaches the z=19.5 wall at ' + wc.id + ', z=' + p.z);
+  }
+});
+
+test('the bar still blocks the walker', () => {
+  const p = moveWithCollision({ x: CONFIG.bar.x, z: 15 }, { x: 0, z: 5 }, fixedObstacles(CONFIG), HALL);
+  assert.ok(p.z <= CONFIG.bar.z - CONFIG.bar.d / 2 - 0.3 + 1e-6, 'stopped in front of the bar, z=' + p.z);
+});
+
+test('fixedObstacles does not mutate CONFIG', () => {
+  const before = JSON.stringify(CONFIG);
+  fixedObstacles(CONFIG);
+  assert.equal(JSON.stringify(CONFIG), before);
 });

@@ -73,17 +73,23 @@ test('two WCs on the z=19.5 side at x about 2 and 68, each with a main board nea
   }
 });
 
-test('WC and bar footprints live in CONFIG (WC 3 x 2, bar 3 x 1) and stay inside the hall', () => {
-  for (const b of [...CONFIG.wcs, CONFIG.bar]) {
-    assert.ok(b.x - b.w / 2 >= 0 && b.x + b.w / 2 <= CONFIG.hall.length, 'x span inside the hall');
-    assert.ok(b.z - b.d / 2 >= 0 && b.z + b.d / 2 <= CONFIG.hall.width, 'z span inside the hall');
-  }
-  for (const wc of CONFIG.wcs) {
-    assert.equal(wc.w, 3);
-    assert.equal(wc.d, 2);
-  }
+test('bar footprint lives in CONFIG (3 x 1) and stays inside the hall', () => {
+  const b = CONFIG.bar;
+  assert.ok(b.x - b.w / 2 >= 0 && b.x + b.w / 2 <= CONFIG.hall.length, 'x span inside the hall');
+  assert.ok(b.z - b.d / 2 >= 0 && b.z + b.d / 2 <= CONFIG.hall.width, 'z span inside the hall');
   assert.equal(CONFIG.bar.w, 3);
   assert.equal(CONFIG.bar.d, 1);
+});
+
+test('WCs are doors in the z=19.5 wall: centres only (id, x, z), size in CONFIG.wcDoor', () => {
+  assert.deepEqual(CONFIG.wcs, [
+    { id: 'wc-1', x: 2, z: 18.5 },
+    { id: 'wc-2', x: 68, z: 18.5 }
+  ]);
+  assert.deepEqual(CONFIG.wcDoor, { w: 0.9, h: 2.1 });
+  for (const wc of CONFIG.wcs) {
+    assert.ok(wc.x - CONFIG.wcDoor.w / 2 >= 0 && wc.x + CONFIG.wcDoor.w / 2 <= CONFIG.hall.length, 'door inside the wall span');
+  }
 });
 
 test('main boards have kind main, standId null, boardSize dims and avoid the bar exit', () => {

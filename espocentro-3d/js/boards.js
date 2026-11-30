@@ -296,7 +296,10 @@
     isLocked: isLocked, boardsOf: boardsOf, distances: distances, labelText: labelText,
     standBoxes: standBoxes, standAt: standAt, reassignStand: reassignStand
   };
-  var API = { boardCore: core };
+  // Selection highlight of a board: stays a colour (only boards are coloured).
+  var HIGHLIGHT_COLORS = { selected: 0x18d2ec, locked: 0xe0303a }; // cyan / red
+
+  var API = { boardCore: core, HIGHLIGHT_COLORS: HIGHLIGHT_COLORS };
 
   if (typeof module !== 'undefined') {
     module.exports = API;
@@ -414,7 +417,7 @@
     overlay.name = 'boardOverlay';
     overlay.userData.kind = 'boardOverlay';
     overlay.visible = false;
-    var hlMat = new THREE.MeshBasicMaterial({ color: 0xf2b234, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false });
+    var hlMat = new THREE.MeshBasicMaterial({ color: HIGHLIGHT_COLORS.selected, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false });
     var highlight = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), hlMat);
     highlight.userData.kind = 'boardOverlay';
     highlight.renderOrder = 10;
@@ -456,7 +459,7 @@
       overlay.visible = showLabel(b, camera) && ppm > 0;
       if (!overlay.visible) return;
       var m = 2 * HIGHLIGHT_PX / ppm;
-      hlMat.color.setHex(isLocked(b, { unlockMain: unlockMain }) ? 0xd9534f : 0xf2b234);
+      hlMat.color.setHex(isLocked(b, { unlockMain: unlockMain }) ? HIGHLIGHT_COLORS.locked : HIGHLIGHT_COLORS.selected);
       highlight.position.set(b.x, b.h + 0.02, b.z);
       highlight.rotation.set(0, b.rot, 0);
       highlight.scale.set(b.w + m, 0.01, b.d + m);

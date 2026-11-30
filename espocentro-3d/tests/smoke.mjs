@@ -2,7 +2,8 @@
 //
 // Opens index.html over file://, waits for window.EC.ready === true, fails on
 // any console error or page error, checks the scene contract (EC.api, exit
-// openings of exit.width in the walls, WC and bar blocks), the stand contract
+// openings of exit.width in the walls, closed WC doors in a solid wall, the
+// bar block), the stand contract
 // (EC.state, 36 stand wall panels, 8 rods, lanterns per stand, leak-free
 // EC.rebuild()), the navigation contract (EC.setMode walk/top, toolbar state,
 // ceiling hidden from above, drag pan, wheel and touch-pinch zoom, no leaked
@@ -14,7 +15,9 @@
 // real board drags, leak-free rebuild with boards), warnings (blocked exit,
 // narrow passage deduped per stand pair, leak-free markers), save/load (failed
 // loads never half-apply, errors as plain text, Salva/Carica/Scarica/Ripristina,
-// silent autosave and boot restore, throwing localStorage -> download) and
+// silent autosave and boot restore, throwing localStorage -> download), the
+// grayscale structure (every non-board, non-warning material and canvas
+// texture is neutral grey; main boards blue, stand boards orange) and
 // saves screenshots to SMOKE_OUT_DIR
 // (default: os.tmpdir()).
 //
@@ -41,6 +44,9 @@ const editAfterPath = path.join(outDir, 'espocentro-smoke-edit-after.png');
 const boardsPath = path.join(outDir, 'espocentro-smoke-boards.png');
 const finalTopPath = path.join(outDir, 'espocentro-final-top.png');
 const finalWalkPath = path.join(outDir, 'espocentro-final-walk.png');
+const greyTopPath = path.join(outDir, 'espocentro-grey-top.png');
+const greyWalkPath = path.join(outDir, 'espocentro-grey-walk.png');
+const wcDoorPath = path.join(outDir, 'espocentro-wc-door.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -1137,6 +1143,136 @@ async function checkStorageContexts(browser) {
   for (const p of problems) fail(p);
 }
 
+// ---- grayscale structure, coloured boards, WC doors (2026-11-30) ------------
+async function checkGrayscaleAndWcDoors(page) {
+  const problems = [];
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.files.reset(true);
+    EC.setMode('top');
+    EC.editor.addBoard('s1', 6.6, 8.0);
+    EC.editor.addBoard('s1', 8.9, 11.5);
+    EC.editor.addBoard('s2', 13.4, 5.6); // in the aisle in front of s2: seen from the walk view
+    const id = EC.editor.addBoard('s5', 34.0, 7.6);
+    EC.editor.setBoardsActive(true);
+    EC.editor.selectBoard(id);
+    EC.api.render();
+  });
+  const r = await page.evaluate(() => {
+    const EC = window.EC;
+    const api = EC.api;
+    const out = { problems: [], meshes: 0, canvases: 0, pixels: 0, skipped: {}, boards: { main: 0, stand: 0 } };
+    const SKIP = ['board', 'boardOverlay', 'warningMarker', 'warningsOverlay'];
+    const skipKind = (o) => { for (let p = o; p; p = p.parent) if (SKIP.includes(p.userData && p.userData.kind)) return p.userData.kind; return null; };
+    const hex = (c) => c.getHex().toString(16).padStart(6, '0');
+    const grey = (c) => Math.abs(c.r - c.g) < 1e-6 && Math.abs(c.g - c.b) < 1e-6;
+    const name = (o) => (o.userData.kind || o.name || o.type);
+    if (api.scene.background && api.scene.background.isColor && !grey(api.scene.background)) out.problems.push('scene background is not grey: #' + hex(api.scene.background));
+    const seen = new Set();
+    const scratch = document.createElement('canvas');
+    const sg = scratch.getContext('2d', { willReadFrequently: true });
+    function checkCanvas(img, who) {
+      if (seen.has(img)) return;
+      seen.add(img);
+      out.canvases++;
+      scratch.width = img.width;
+      scratch.height = img.height;
+      sg.clearRect(0, 0, img.width, img.height);
+      sg.drawImage(img, 0, 0);
+      const px = sg.getImageData(0, 0, img.width, img.height).data;
+      let bad = 0;
+      let first = null;
+      for (let i = 0; i < px.length; i += 4) {
+        out.pixels++;
+        if (Math.abs(px[i] - px[i + 1]) > 2 || Math.abs(px[i + 1] - px[i + 2]) > 2) { bad++; if (!first) first = [px[i], px[i + 1], px[i + 2]]; }
+      }
+      if (bad) out.problems.push('canvas texture of ' + who + ' has ' + bad + ' coloured pixels, e.g. rgb(' + first + ')');
+    }
+    api.scene.traverse((o) => {
+      const sk = skipKind(o);
+      if (sk) { out.skipped[sk] = (out.skipped[sk] || 0) + (o.material ? 1 : 0); return; }
+      if (o.isLight) {
+        if (!grey(o.color)) out.problems.push('light ' + o.type + ' is tinted: #' + hex(o.color));
+        if (o.groundColor && !grey(o.groundColor)) out.problems.push('light ' + o.type + ' ground is tinted: #' + hex(o.groundColor));
+      }
+      if (!o.material) return;
+      out.meshes++;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        if (m.color && !grey(m.color)) out.problems.push(name(o) + ' colour is not grey: #' + hex(m.color));
+        if (m.emissive && !grey(m.emissive)) out.problems.push(name(o) + ' emissive is not grey: #' + hex(m.emissive));
+        for (const k of ['map', 'emissiveMap', 'alphaMap']) {
+          const t = m[k];
+          if (!t) continue;
+          if (t.image instanceof HTMLCanvasElement) checkCanvas(t.image, name(o));
+          else out.problems.push(name(o) + '.' + k + ' is not a canvas texture');
+        }
+      }
+    });
+    out.problems = [...new Set(out.problems)]; // one line per distinct colour problem
+    // Boards: the only coloured objects.
+    api.root.boards.traverse((o) => {
+      if (!o.isMesh || o.userData.kind !== 'board') return;
+      const c = o.material.color.getHex();
+      const R = (c >> 16) & 255;
+      const G = (c >> 8) & 255;
+      const B = c & 255;
+      if (o.userData.boardKind === 'main') {
+        out.boards.main++;
+        if (!(B - Math.max(R, G) >= 100)) out.problems.push('main board ' + o.userData.boardId + ' not blue-dominant: #' + hex(o.material.color));
+      } else {
+        out.boards.stand++;
+        if (!(R > G && G > B && R - B >= 150)) out.problems.push('stand board ' + o.userData.boardId + ' not orange: #' + hex(o.material.color));
+      }
+    });
+    if (out.boards.main !== 2 || out.boards.stand !== 4) out.problems.push('expected 2 main + 4 stand boards, got ' + JSON.stringify(out.boards));
+    // The selected-board highlight stays a colour.
+    let hl = null;
+    api.scene.traverse((o) => { if (o.isMesh && o.userData.kind === 'boardOverlay') hl = o; });
+    if (!hl) out.problems.push('board highlight mesh missing');
+    else if (grey(hl.material.color)) out.problems.push('board highlight is grey: #' + hex(hl.material.color));
+    // Walk collision: the old WC block area is free, the bar still blocks.
+    const C = EC.CONFIG;
+    const obstacles = typeof EC.nav.obstacles === 'function' ? EC.nav.obstacles() : [];
+    if (typeof EC.nav.obstacles !== 'function') out.problems.push('EC.nav.obstacles is not a function');
+    else if (obstacles.length !== 4) out.problems.push('walk obstacles: expected the 4 bar sides, got ' + obstacles.length);
+    const walls = EC.state.layout.walls.concat(obstacles);
+    for (const w of C.wcs) {
+      const p = EC.moveWithCollision({ x: w.x, z: 15 }, { x: 0, z: 5 }, walls, C.hall);
+      if (Math.abs(p.z - (C.hall.width - 0.3)) > 1e-6 || Math.abs(p.x - w.x) > 1e-6) out.problems.push('walker blocked in the old ' + w.id + ' area: ' + JSON.stringify(p));
+    }
+    const pb = EC.moveWithCollision({ x: C.bar.x, z: 15 }, { x: 0, z: 5 }, walls, C.hall);
+    if (pb.z > C.bar.z - C.bar.d / 2 - 0.3 + 1e-6) out.problems.push('bar no longer blocks the walker: ' + JSON.stringify(pb));
+    return out;
+  });
+  problems.push(...r.problems);
+  console.log('grayscale: ' + r.meshes + ' non-board objects, ' + r.canvases + ' canvas textures, ' + r.pixels + ' pixels checked; skipped ' + JSON.stringify(r.skipped) + '; boards ' + JSON.stringify(r.boards));
+
+  await page.click('#toolbar [data-mode="top"]'); // fitted view, boards tool still on
+  await page.screenshot({ path: greyTopPath });
+  console.log('grayscale top view: ' + greyTopPath);
+  await page.evaluate(() => {
+    const EC = window.EC;
+    EC.editor.setBoardsActive(false);
+    EC.setMode('walk');
+    const cam = EC.api.camera;
+    cam.position.set(9.5, 1.7, 2.2);
+    cam.lookAt(14.5, 1.0, 6.5); // the s2 board in the aisle, stands s2/s3 behind it
+    EC.api.render();
+  });
+  await page.screenshot({ path: greyWalkPath });
+  console.log('grayscale walk view: ' + greyWalkPath);
+  await page.evaluate(() => {
+    const EC = window.EC;
+    const cam = EC.api.camera;
+    cam.position.set(4.6, 1.7, 15.4);
+    cam.lookAt(2.6, 1.3, 19.5); // WC door wc-1 and main board main-1 beside it
+    EC.api.render();
+  });
+  await page.screenshot({ path: wcDoorPath });
+  console.log('WC door view: ' + wcDoorPath);
+  for (const p of problems) fail(p);
+}
+
 // Final screenshots: a blocked exit and a narrow passage, top and walk view.
 async function finalScreenshots(page) {
   const ok = await page.evaluate(() => typeof window.EC.refreshWarnings === 'function');
@@ -1235,6 +1371,13 @@ async function main() {
       }
       // A solid stretch of each long wall must still be there.
       if (!wallHit(35, 'left') || !wallHit(35, 'right')) out.problems.push('long walls missing at x=35');
+      // The WC doors are drawn on a solid wall: no opening at any WC x.
+      for (const w of C.wcs) {
+        for (const dx of [-0.4, 0, 0.4]) {
+          if (!wallHit(w.x + dx, 'right')) out.problems.push(w.id + ': the wall is open at x=' + (w.x + dx));
+        }
+        if (C.exits.some((e) => e.side === 'right' && Math.abs(e.x - w.x) < e.width / 2 + 0.5)) out.problems.push(w.id + ' is listed as an exit');
+      }
 
       const tagged = (kind) => {
         const list = [];
@@ -1243,10 +1386,37 @@ async function main() {
       };
       const signs = tagged('exitSign');
       if (signs.length !== C.exits.length) out.problems.push('expected ' + C.exits.length + ' exit signs, got ' + signs.length);
-      const wcs = tagged('wc');
-      if (wcs.length !== C.wcs.length) out.problems.push('expected ' + C.wcs.length + ' WC blocks, got ' + wcs.length);
+      // WCs: no block any more, a closed door in the z = 19.5 wall instead.
+      if (tagged('wc').length) out.problems.push('WC blocks still drawn: ' + tagged('wc').length);
+      const doors = tagged('wcDoor');
+      if (doors.length !== C.wcs.length) out.problems.push('expected ' + C.wcs.length + ' WC door meshes, got ' + doors.length);
       for (const w of C.wcs) {
-        if (!wcs.some((o) => Math.abs(o.position.x - w.x) < 1e-6 && Math.abs(o.position.z - w.z) < 1e-6)) out.problems.push('no WC block at ' + w.x + ',' + w.z);
+        const d = doors.find((o) => o.userData.wcId === w.id);
+        if (!d || !d.isMesh) { out.problems.push('no WC door mesh for ' + w.id); continue; }
+        const p = d.getWorldPosition(new THREE.Vector3());
+        if (Math.abs(p.x - w.x) > 1e-6) out.problems.push(w.id + ' door not at x=' + w.x + ': ' + p.x);
+        if (!(p.z > C.hall.width - 0.1 && p.z < C.hall.width)) out.problems.push(w.id + ' door not on the inner face of the z=19.5 wall: z=' + p.z);
+        const gp = d.geometry.parameters;
+        if (Math.abs(gp.width - C.wcDoor.w) > 1e-6 || Math.abs(gp.height - C.wcDoor.h) > 1e-6) out.problems.push(w.id + ' door is not ' + C.wcDoor.w + ' x ' + C.wcDoor.h);
+        if (Math.abs(p.y - C.wcDoor.h / 2) > 1e-6) out.problems.push(w.id + ' door does not stand on the floor');
+        const front = new THREE.Vector3(0, 0, 1).transformDirection(d.matrixWorld);
+        if (front.z > -0.99) out.problems.push(w.id + ' lettered face does not face the hall: ' + JSON.stringify(front));
+        const mats = Array.isArray(d.material) ? d.material : [d.material];
+        const lettered = mats.find((m) => m.map && m.map.userData && m.map.userData.text === 'WC');
+        if (!lettered) { out.problems.push(w.id + ' door has no WC text texture'); continue; }
+        if (mats.indexOf(lettered) !== 4) out.problems.push(w.id + ' WC texture is not on the +z (hall) face');
+        const img = lettered.map.image;
+        if (!(img instanceof HTMLCanvasElement)) { out.problems.push(w.id + ' WC texture is not a canvas'); continue; }
+        const px = img.getContext('2d').getImageData(0, 0, img.width, img.height).data;
+        let light = 0;
+        for (let i = 0; i < px.length; i += 4) if (px[i] > 220) light++;
+        const frac = light / (px.length / 4);
+        if (!(frac > 0.005 && frac < 0.2)) out.problems.push(w.id + ' WC lettering not drawn (light pixel fraction ' + frac.toFixed(4) + ')');
+        // Seen from inside the hall, the first thing hit at the WC x is the lettered face.
+        ray.set(new THREE.Vector3(w.x, 1.5, C.hall.width - 3), new THREE.Vector3(0, 0, 1));
+        ray.far = 5;
+        const hits = ray.intersectObjects(api.root.hall.children, true);
+        if (!hits.length || hits[0].object !== d || hits[0].face.materialIndex !== 4) out.problems.push(w.id + ' lettered door face not the first thing seen from the hall: ' + (hits[0] ? hits[0].object.userData.kind + '/' + (hits[0].face && hits[0].face.materialIndex) : 'nothing'));
       }
       const bars = tagged('bar');
       if (bars.length !== 1) out.problems.push('expected 1 bar block, got ' + bars.length);
@@ -1378,6 +1548,7 @@ async function main() {
       await checkWallDragRulings(page);
       await checkBoards(page);
       await checkWarningsAndFiles(page);
+      await checkGrayscaleAndWcDoors(page);
       await finalScreenshots(page);
       await checkStorageContexts(browser);
     }

@@ -1,6 +1,7 @@
 /*
  * Espocentro Padiglione A - stands (wall panels), cable rods and lanterns.
  *
+ * COLORS: the hex colours used here (exported for tests/palette.test.js).
  * EC.createState() -> {layout, snapOn, selection}: a fresh app state on the
  *   initial layout (snapOn true, selection null). The boot script stores it in
  *   EC.state; later tools mutate EC.state.layout and then call EC.rebuild().
@@ -11,10 +12,11 @@
  *   - one cylinder (radius ROD_R = 0.03) per linkRods() rod, its centre at
  *     y = CONFIG.wallHeight + ROD_R so it rests on the wall tops,
  *     userData {kind:'rod', fromStandId, toStandId};
- *   - decorative red/white lanterns sitting on each wall top, one group per
+ *   - decorative lanterns (alternating dark grey / white) on each wall top, one group per
  *     lantern, userData {kind:'lantern', standId} (parts are untagged);
  *   - one box (w x h x d, standing on the floor, rotation.y = rot) per Board
- *     in root.boards, main boards dark blue and stand boards slate grey,
+ *     in root.boards, main boards blue and stand boards orange (the only
+ *     coloured objects besides the warning markers; see COLORS),
  *     userData {kind:'board', boardId, boardKind, standId}.
  *   Geometries, materials and textures are created per rebuild and disposed on
  *   the next one, so repeated calls do not leak. Renders once at the end.
@@ -28,8 +30,19 @@
   var PANEL_T = 0.05; // wall panel thickness
   var ROD_R = 0.03; // rod radius: thick enough to read from the walk view
   var LANTERN_R = 0.16;
-  var MAIN_BOARD_COLOR = 0x062a6e; // main (hall) boards: reads blue from above
-  var STAND_BOARD_COLOR = 0x1c2127; // stand boards: reads slate grey from above
+  // Hex colours. Everything structural is a neutral grey; only the boards
+  // are coloured (tests/palette.test.js).
+  var COLORS = {
+    standWall: 0xf5f5f5,
+    rod: 0x3a3a3a,
+    lanternDark: 0x4a4a4a,
+    lanternDarkEmissive: 0x141414,
+    lanternLight: 0xf4f4f4,
+    lanternLightEmissive: 0x484848,
+    lanternCap: 0x222222,
+    mainBoard: 0x1450e6, // main (hall) boards: saturated blue
+    standBoard: 0xe8590c // stand boards: saturated orange (stays orange under the top light)
+  };
 
   function ec() {
     return typeof module !== 'undefined' ? null : window.EC;
@@ -67,13 +80,13 @@
     clearGroup(root.rods);
     clearGroup(root.boards);
 
-    var wallMat = new THREE.MeshLambertMaterial({ color: 0xf7f7f4 });
-    var rodMat = new THREE.MeshLambertMaterial({ color: 0x3a3a3a });
+    var wallMat = new THREE.MeshLambertMaterial({ color: COLORS.standWall });
+    var rodMat = new THREE.MeshLambertMaterial({ color: COLORS.rod });
     var lanternMats = [
-      new THREE.MeshLambertMaterial({ color: 0xd2232a, emissive: 0x5a0a0c }),
-      new THREE.MeshLambertMaterial({ color: 0xfaf6ee, emissive: 0x4a463c })
+      new THREE.MeshLambertMaterial({ color: COLORS.lanternDark, emissive: COLORS.lanternDarkEmissive }),
+      new THREE.MeshLambertMaterial({ color: COLORS.lanternLight, emissive: COLORS.lanternLightEmissive })
     ];
-    var capMat = new THREE.MeshLambertMaterial({ color: 0x222222 });
+    var capMat = new THREE.MeshLambertMaterial({ color: COLORS.lanternCap });
     var lanternGeo = new THREE.SphereGeometry(LANTERN_R, 16, 12);
     var capGeo = new THREE.CylinderGeometry(LANTERN_R * 0.45, LANTERN_R * 0.45, 0.04, 12);
 
@@ -121,8 +134,8 @@
 
     // ---- electrical boards ---------------------------------------------
     var boardMats = {
-      main: new THREE.MeshLambertMaterial({ color: MAIN_BOARD_COLOR }),
-      stand: new THREE.MeshLambertMaterial({ color: STAND_BOARD_COLOR })
+      main: new THREE.MeshLambertMaterial({ color: COLORS.mainBoard }),
+      stand: new THREE.MeshLambertMaterial({ color: COLORS.standBoard })
     };
     (layout.boards || []).forEach(function (b) {
       var box = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), boardMats[b.kind === 'main' ? 'main' : 'stand']);
@@ -136,7 +149,7 @@
     if (typeof EC.api.render === 'function') EC.api.render();
   }
 
-  var API = { createState: createState, rebuild: rebuild };
+  var API = { createState: createState, rebuild: rebuild, COLORS: COLORS };
 
   if (typeof module !== 'undefined') module.exports = API; else window.EC = Object.assign(window.EC || {}, API);
 })();

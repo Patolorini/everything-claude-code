@@ -15,6 +15,8 @@
  *   for that wall the allowed distance is the starting distance, so the
  *   player can slide along or move away but not get closer. Inputs are never
  *   mutated; non-finite deltas are ignored. No DOM, no THREE.
+ * - fixedObstacles(CONFIG) -> [Wall-like segments]: the four sides of the bar
+ *   counter, the only fixed obstacle inside the hall.
  *
  * Browser part:
  * - EC.initNavigation(canvas, toolbar): installs the controls and sets
@@ -31,7 +33,9 @@
  *   "Cammina" button) to take pointer lock; WASD / arrows move at 3 m/s
  *   (Shift: 6 m/s), the mouse looks around, Esc releases. Losing pointer
  *   lock, blur or a hidden tab clears every held key. Collides with the stand
- *   walls in EC.state.layout plus the WC and bar blocks.
+ *   walls in EC.state.layout plus fixedObstacles(CONFIG) (the bar counter;
+ *   the WCs are doors in the perimeter wall, not blocks), exposed as
+ *   EC.nav.obstacles().
  * - top: an orthographic camera looking straight down (X to the right, the
  *   z = 0 wall at the top), fitted to the hall. Drag pans, the wheel and a
  *   two-finger pinch zoom around the pointer; pointer events with
@@ -147,7 +151,24 @@
     return p;
   }
 
-  var API = { moveWithCollision: moveWithCollision };
+  // Rectangle (centre x, z; w along X, d along Z) as four wall segments.
+  function boxSegments(x, z, w, d) {
+    var a = [x - w / 2, z - d / 2];
+    var b = [x + w / 2, z - d / 2];
+    var c = [x + w / 2, z + d / 2];
+    var e = [x - w / 2, z + d / 2];
+    return [[a, b], [b, c], [c, e], [e, a]].map(function (s) {
+      return { x1: s[0][0], z1: s[0][1], x2: s[1][0], z2: s[1][1] };
+    });
+  }
+
+  // Static obstacles for the walker: the bar counter only. The WCs are doors
+  // in the perimeter wall (scene.js), so nothing stands in the hall there.
+  function fixedObstacles(C) {
+    return boxSegments(C.bar.x, C.bar.z, C.bar.w, C.bar.d);
+  }
+
+  var API = { moveWithCollision: moveWithCollision, fixedObstacles: fixedObstacles };
 
   if (typeof module !== 'undefined') {
     module.exports = API;
@@ -174,17 +195,6 @@
     ShiftLeft: 'run', ShiftRight: 'run'
   };
 
-  // Rectangles of the fixed blocks as wall segments for collision.
-  function boxSegments(x, z, w, d) {
-    var a = [x - w / 2, z - d / 2];
-    var b = [x + w / 2, z - d / 2];
-    var c = [x + w / 2, z + d / 2];
-    var e = [x - w / 2, z + d / 2];
-    return [[a, b], [b, c], [c, e], [e, a]].map(function (s) {
-      return { x1: s[0][0], z1: s[0][1], x2: s[1][0], z2: s[1][1] };
-    });
-  }
-
   function initNavigation(canvas, toolbar) {
     if (window.EC.nav) return window.EC.nav; // once only: never register the listeners twice
     var THREE = window.THREE;
@@ -195,10 +205,8 @@
     var walkCam = api.camera;
     walkCam.rotation.order = 'YXZ';
 
-    // Static obstacles: WC blocks and the bar counter, CONFIG footprints as in scene.js.
-    var fixed = [];
-    C.wcs.forEach(function (wc) { fixed = fixed.concat(boxSegments(wc.x, wc.z, wc.w, wc.d)); });
-    fixed = fixed.concat(boxSegments(C.bar.x, C.bar.z, C.bar.w, C.bar.d));
+    // Static obstacles: the bar counter (CONFIG footprint as in scene.js).
+    var fixed = fixedObstacles(C);
 
     // ---- top camera -----------------------------------------------------
     var topCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
@@ -518,7 +526,8 @@
       topCamera: topCam,
       start: { x: START.x, z: START.z, yaw: START.yaw },
       isLocked: isLocked,
-      loopRunning: function () { return rafId !== 0; }
+      loopRunning: function () { return rafId !== 0; },
+      obstacles: function () { return fixed.map(function (w) { return Object.assign({}, w); }); }
     };
     return EC.nav;
   }
