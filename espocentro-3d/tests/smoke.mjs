@@ -25,7 +25,9 @@
 // silent autosave and boot restore, throwing localStorage -> download), the
 // power network ("Cavi" tool: real mouse drags create cables, LEDs light up
 // along a chain, click + Canc / "Elimina cavo" remove a cable, unpowered
-// boards listed as informational warnings, leak-free rebuild with cables),
+// boards listed as informational warnings, leak-free rebuild with cables; on a
+// 390x800 touch phone tap-tap creates a cable, Esc / floor tap disarm, a
+// jittery tap still counts, the Cavi panel stays on screen off the side panel),
 // the grayscale structure (every material and canvas texture except boards,
 // board LEDs, cables and warnings is neutral grey; main boards blue, stand
 // boards orange) and
@@ -61,6 +63,8 @@ const wcDoorPath = path.join(outDir, 'espocentro-wc-door.png');
 const jointsPath = path.join(outDir, 'espocentro-joints-top.png');
 const cablesTopPath = path.join(outDir, 'espocentro-cables-top.png');
 const cablesWalkPath = path.join(outDir, 'espocentro-cables-walk.png');
+const phoneCablesPath = path.join(outDir, 'espocentro-cables-phone.png');
+const phoneArmedPath = path.join(outDir, 'espocentro-cables-phone-armed.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -1518,6 +1522,168 @@ async function checkPhoneJoints(browser) {
   for (const p of problems) fail(p);
 }
 
+// ---- "Cavi" on a phone: touch taps and the panel layout (review fix 2026-11-30)
+// At fit zoom on a 390 px screen a board is about 3 x 1.5 px: a tap must arm
+// it, a second tap on another board creates the cable, Esc / a tap on the
+// floor / a second tap on the same board disarm, a jittery tap (< 8 px) is
+// still a tap, and the Cavi panel never covers the plan nor the side panel.
+async function checkPhoneCables(browser) {
+  const problems = [];
+  const context = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1, hasTouch: true });
+  const errors = [];
+  const page = await context.newPage();
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('phone cables console: ' + m.text()); });
+  page.on('pageerror', (e) => errors.push('phone cables pageerror: ' + e.message));
+  await page.goto(pathToFileURL(indexPath).href);
+  await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+  await page.evaluate(() => { window.EC.files.reset(true); window.EC.setMode('top'); });
+  const box = (sel) => page.evaluate((s) => {
+    const el = document.querySelector(s);
+    if (!el || el.hidden || getComputedStyle(el).display === 'none') return null;
+    const r = el.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  }, sel);
+  const inside = (b) => !!b && b.left >= 0 && b.top >= 0 && b.right <= 390 + 0.5 && b.bottom <= 800 + 0.5;
+  const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+  // The "Cavi" button fits on the screen and a real tap turns the tool on.
+  const btn = await box('#toolbar [data-tool="cables"]');
+  if (!inside(btn)) problems.push('phone: the "Cavi" button is not fully on screen: ' + JSON.stringify(btn));
+  if (btn) await page.touchscreen.tap((btn.left + Math.min(btn.right, 390)) / 2, (btn.top + btn.bottom) / 2);
+  if (!(await page.evaluate(() => window.EC.editor.isCablesActive()))) {
+    problems.push('phone: a tap on "Cavi" did not turn the tool on');
+    await page.evaluate(() => window.EC.editor.setCablesActive(true));
+  }
+  const st = () => page.evaluate(() => {
+    const EC = window.EC;
+    const el = document.getElementById('cable-status');
+    const src = EC.api.scene.getObjectByName('cableSource');
+    return {
+      status: el.textContent,
+      statusShown: getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0,
+      armed: typeof EC.editor.armedCableSource === 'function' ? EC.editor.armedCableSource() : 'n/a',
+      sourceShown: !!src && src.visible && src.parent.visible,
+      cables: (EC.state.layout.cables || []).map((c) => c.fromBoardId + '>' + c.toBoardId)
+    };
+  });
+  let s = await st();
+  if (!s.status || !/tocca|trascina/i.test(s.status) || !s.statusShown) problems.push('phone: no visible Cavi instruction in the status line after activation: ' + JSON.stringify(s));
+
+  const ids = await page.evaluate(() => {
+    const EC = window.EC;
+    return { a: EC.editor.addBoard('s9', 62.1, 9.8), b: EC.editor.addBoard('s8', 55.3, 9.8) };
+  });
+  if (!ids.a || !ids.b) { fail('phone cables setup: addBoard failed ' + JSON.stringify(ids)); await context.close(); return; }
+  const at = (id) => page.evaluate((bid) => {
+    const EC = window.EC;
+    const b = EC.state.layout.boards.find((x) => x.id === bid);
+    const v = new THREE.Vector3(b.x, b.h, b.z).project(EC.getActiveCamera());
+    const r = document.getElementById('view').getBoundingClientRect();
+    const p = { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+    p.onCanvas = document.elementFromPoint(p.x, p.y) === document.getElementById('view');
+    return p;
+  }, id);
+  const ppm = await page.evaluate(() => { const t = window.EC.nav.topCamera; return document.getElementById('view').clientWidth * t.zoom / (t.right - t.left); });
+  const tap = (p, dx, dy) => page.touchscreen.tap(p.x + (dx || 0), p.y + (dy || 0));
+  // Synthetic touch pointer sequence: down, moves, up (page.touchscreen has no move).
+  const touchPath = (pts) => page.evaluate((list) => {
+    const c = document.getElementById('view');
+    const ev = (type, p) => c.dispatchEvent(new PointerEvent(type, { pointerId: 31, pointerType: 'touch', isPrimary: true, clientX: p[0], clientY: p[1], buttons: type === 'pointerup' ? 0 : 1, bubbles: true, cancelable: true }));
+    ev('pointerdown', list[0]);
+    for (let i = 1; i < list.length - 1; i++) ev('pointermove', list[i]);
+    ev('pointerup', list[list.length - 1]);
+  }, pts);
+  const pm = await at('main-2');
+  const pa = await at(ids.a);
+  const pb = await at(ids.b);
+  for (const [n, p] of [['main-2', pm], ['A', pa], ['B', pb]]) if (!p.onCanvas) problems.push('phone: board ' + n + ' is covered by a panel at ' + JSON.stringify(p));
+
+  // Tap main-2: armed, instruction shown, source highlighted; Esc disarms.
+  await tap(pm);
+  s = await st();
+  if (s.armed !== 'main-2' || s.status !== 'Tocca il quadretto da alimentare' || !s.sourceShown) problems.push('phone: a tap on main-2 did not arm it: ' + JSON.stringify(s));
+  await page.screenshot({ path: phoneArmedPath });
+  await page.keyboard.press('Escape');
+  s = await st();
+  if (s.armed !== null || s.sourceShown) problems.push('phone: Esc did not disarm the source: ' + JSON.stringify(s));
+
+  // Tap main-2 then tap A (4 px off its centre): cable main-2 -> A.
+  await tap(pm);
+  await tap(pa, 4, -3);
+  s = await st();
+  if (JSON.stringify(s.cables) !== JSON.stringify(['main-2>' + ids.a]) || s.armed !== null) problems.push('phone: tap-tap main-2 -> A did not create the cable: ' + JSON.stringify(s));
+
+  // A jittery tap (5 px drift) on A still arms it; a tap 10 px off B connects.
+  await touchPath([[pa.x, pa.y], [pa.x + 3, pa.y + 2], [pa.x + 5, pa.y + 3], [pa.x + 5, pa.y + 3]]);
+  s = await st();
+  if (s.armed !== ids.a) problems.push('phone: a jittery tap (5 px) on A did not arm it: ' + JSON.stringify(s));
+  await tap(pb, 10, 0);
+  s = await st();
+  if (!s.cables.includes(ids.a + '>' + ids.b) || s.armed !== null) problems.push('phone: tap A then a tap 10 px off B did not create A -> B: ' + JSON.stringify(s));
+
+  // Tapping the armed board again disarms it; a tap on empty floor too.
+  await tap(pb);
+  await tap(pb);
+  s = await st();
+  if (s.armed !== null || s.cables.length !== 2) problems.push('phone: a second tap on the armed board did not disarm it: ' + JSON.stringify(s));
+  await tap(pb);
+  await tap(pb, 0, -40); // aisle between the stand rows
+  s = await st();
+  if (s.armed !== null || s.cables.length !== 2) problems.push('phone: a tap on empty floor did not disarm: ' + JSON.stringify(s));
+
+  // A drag that ends back on its source board says so.
+  await touchPath([[pb.x, pb.y], [pb.x + 20, pb.y - 30], [pb.x + 1, pb.y], [pb.x + 1, pb.y]]);
+  s = await st();
+  if (s.cables.length !== 2 || !/altro quadr/i.test(s.status)) problems.push('phone: a drag back onto its own board is silent: ' + JSON.stringify(s));
+
+  // Mouse clicks use the same tap-to-connect: an error stays in the status line.
+  await page.mouse.click(pa.x, pa.y);
+  await page.mouse.click(pb.x, pb.y);
+  s = await st();
+  if (s.armed !== null || s.status !== 'Quadro già alimentato da un altro cavo') problems.push('phone: click A, click fed B did not report the error: ' + JSON.stringify(s));
+  await page.evaluate(([a, b]) => { const EC = window.EC; const c = EC.state.layout.cables.find((k) => k.fromBoardId === a && k.toBoardId === b); EC.editor.removeCable(c.id); }, [ids.a, ids.b]);
+  await page.mouse.click(pa.x, pa.y);
+  await page.mouse.click(pb.x, pb.y);
+  s = await st();
+  if (!s.cables.includes(ids.a + '>' + ids.b) || s.armed !== null) problems.push('phone: mouse click A then click B did not create A -> B: ' + JSON.stringify(s));
+
+  // A reset (load path) while a source is armed disarms it.
+  await tap(pm);
+  await page.evaluate(() => window.EC.files.reset(true));
+  s = await st();
+  if (s.armed !== null || s.sourceShown) problems.push('phone: reset did not disarm the armed source: ' + JSON.stringify(s));
+
+  // ---- panel layout: many boards (long lists, many warnings) ----
+  await page.evaluate(() => {
+    const EC = window.EC;
+    const made = [];
+    ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9'].forEach((sid) => {
+      const ws = EC.state.layout.walls.filter((w) => w.standId === sid);
+      const x = ws.reduce((t, w) => t + w.x1 + w.x2, 0) / (2 * ws.length);
+      const z = ws.reduce((t, w) => t + w.z1 + w.z2, 0) / (2 * ws.length);
+      for (const dx of [-0.8, 0.8]) made.push(EC.editor.addBoard(sid, x + dx, z));
+    });
+    EC.editor.setCablesActive(true);
+    made.filter(Boolean).slice(0, 4).forEach((id) => EC.editor.addCable('main-1', id));
+  });
+  const panel = await box('#cables-panel');
+  const side = await box('#side-panel');
+  if (!panel || !side) problems.push('phone: Cavi panel or side panel not visible: ' + JSON.stringify({ panel, side }));
+  else {
+    if (!inside(panel)) problems.push('phone: the Cavi panel leaves the screen: ' + JSON.stringify(panel));
+    if (!inside(side)) problems.push('phone: the side panel leaves the screen: ' + JSON.stringify(side));
+    if (meets(panel, side)) problems.push('phone: the Cavi panel covers the side panel (warnings): ' + JSON.stringify({ panel, side }));
+    if (!(side.height >= 0.39 * 800)) problems.push('phone layout check not loaded: side panel only ' + side.height + ' px high');
+  }
+  const pm2 = await at('main-1');
+  if (!pm2.onCanvas) problems.push('phone: with long lists the Cavi panel covers the plan (main-1 at ' + JSON.stringify(pm2) + ')');
+  await page.screenshot({ path: phoneCablesPath });
+  console.log('phone cables: ' + ppm.toFixed(2) + ' px/m; panel ' + JSON.stringify(panel) + ', side ' + JSON.stringify(side) + '; screenshot ' + phoneCablesPath);
+  problems.push(...errors);
+  await context.close();
+  for (const p of problems) fail(p);
+}
+
 // ---- legacy autosave / files without joints (review fix 2026-11-30) ---------
 async function checkLegacyJoints(browser) {
   const problems = [];
@@ -2292,6 +2458,7 @@ async function main() {
       await checkStorageContexts(browser);
       await checkPhoneJoints(browser);
       await checkLegacyJoints(browser);
+      await checkPhoneCables(browser);
     }
     console.log('scene: walls=' + report.walls + ' standWalls=' + report.standWalls + ' rods=' + report.rods +
       ' lanterns=' + report.lanterns + ' memory=' + JSON.stringify(report.memory) + ' camera=' + JSON.stringify(report.camera));

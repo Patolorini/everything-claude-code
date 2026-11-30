@@ -32,7 +32,8 @@
  *                     opens the file picker (#load-file; no question yet).
  *     loadFromFile()  opens the file picker.
  *     loadText(text, skipConfirm)  parseLayout; on ok replaces EC.state.layout,
- *                     clears the selection, EC.rebuild(), EC.refreshWarnings()
+ *                     clears the selection (and cancels a cable drag or an
+ *                     armed cable source), EC.rebuild(), EC.refreshWarnings()
  *                     -> true; on error shows it and leaves EC.state.layout as
  *                     it was -> false.
  *     load and loadText (also from the file picker) ask window.confirm after a
@@ -203,6 +204,7 @@
       if (EC.editor && typeof EC.editor.select === 'function') EC.editor.select(null);
       if (EC.editor && typeof EC.editor.selectBoard === 'function') EC.editor.selectBoard(null);
       if (EC.editor && typeof EC.editor.selectCable === 'function') EC.editor.selectCable(null);
+      if (EC.editor && typeof EC.editor.cancelCable === 'function') EC.editor.cancelCable(); // cable drag / armed source
       EC.state.selection = null;
     }
 

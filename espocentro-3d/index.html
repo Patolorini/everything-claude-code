@@ -76,7 +76,14 @@
       #toolbar { top: 62px; left: 12px; right: auto; } /* below the two-line title */
       #editor-panel, #boards-panel, #cables-panel { top: 104px; left: 12px; right: auto; }
       #editor-panel .hint, #boards-panel .hint, #cables-panel .hint { display: none; }
+      #toolbar button { padding: 7px 8px; font-size: 13px; } /* all five buttons fit on a 360-390 px screen */
+      /* Cavi panel: stays above the plan (centred in the view, about 14vw high
+         from its centre) and so never reaches the side panel (bottom 40vh). */
+      #cables-panel { box-sizing: border-box; max-width: calc(100vw - 24px);
+                      max-height: max(96px, calc(50vh - 14vw - 112px)); max-height: max(96px, calc(50dvh - 14vw - 112px)); }
+      #cable-list, #power-list { max-height: 10vh; max-height: 10dvh; overflow: auto; }
     }
+    #cable-status.info { color: #f2f2f2; }
   </style>
 </head>
 <body>
@@ -123,7 +130,7 @@
   <div id="cables-panel" role="group" aria-label="Cavi elettrici" hidden>
     <button type="button" id="delete-cable" title="Elimina il cavo selezionato (Canc)">Elimina cavo</button>
     <span id="cable-status" role="status"></span>
-    <span class="hint">Trascina da un quadro a un altro per collegarli con un cavo; clic su un cavo per selezionarlo</span>
+    <span class="hint">Trascina da un quadro a un altro, oppure tocca un quadro e poi l'altro, per collegarli con un cavo; clic su un cavo per selezionarlo</span>
     <div class="lists">
       <div><h3>Cavi</h3><ul id="cable-list" aria-label="Cavi"></ul></div>
       <div><h3>Quadri</h3><ul id="power-list" aria-label="Stato dei quadri"></ul></div>

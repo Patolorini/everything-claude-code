@@ -30,8 +30,9 @@
  *   avviso" when there is neither a blocking nor an informational line; the
  *   powerWarnings lines come last with class 'info', neutral colour, and
  *   are not counted in #warnings-count; the return value is the blocking
- *   list only), renders once, then calls EC.onLayoutChanged() when
- *   defined (files.js: debounced autosave). Editors call it after every edit.
+ *   list only), renders once, then calls EC.refreshCables() (power.js: the
+ *   "Cavi" lists) and EC.onLayoutChanged() when defined (files.js: debounced
+ *   autosave). Editors, load and reset call it after every layout change.
  *   Markers: a red disc on the floor (read from above) and a red beacon above
  *   the 2.5 m wall tops (read in the walk view). Warnings never block edits.
  *
@@ -65,7 +66,7 @@
       });
     });
 
-    var groups = {};
+    var groups = Object.create(null);
     var ids = [];
     walls.forEach(function (w) {
       if (!groups[w.standId]) {
@@ -96,7 +97,7 @@
     var compute = deps().computePower;
     var boards = (layout && layout.boards) || [];
     if (typeof compute !== 'function' || !boards.length) return [];
-    var on = {};
+    var on = Object.create(null); // ids such as 'toString' are plain keys
     compute(layout).powered.forEach(function (id) { on[id] = true; });
     return boards.filter(function (b) { return b.kind !== 'main' && !on[b.id]; }).map(function (b) {
       return { kind: 'unpowered', boardId: b.id, blocking: false };
@@ -200,6 +201,7 @@
       }
       if (count) count.textContent = String(warnings.length);
       if (typeof api.render === 'function') api.render();
+      if (typeof EC.refreshCables === 'function') EC.refreshCables(); // power.js: "Cavi" lists
       if (typeof EC.onLayoutChanged === 'function') EC.onLayoutChanged();
       return warnings;
     }

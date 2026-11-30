@@ -231,10 +231,7 @@
     var boards = layout.boards.slice();
     boards.splice(i, 1);
     var next = Object.assign({}, layout, { boards: boards });
-    if (Array.isArray(layout.cables)) {
-      next = c.d.power ? c.d.power.removeBoardCables(next, id).layout
-        : Object.assign(next, { cables: layout.cables.filter(function (k) { return k.fromBoardId !== id && k.toBoardId !== id; }) });
-    }
+    if (Array.isArray(layout.cables)) next = c.d.power.removeBoardCables(next, id).layout;
     return { layout: next, boardId: id };
   }
 

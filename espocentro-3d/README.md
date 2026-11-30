@@ -104,16 +104,29 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
   trascinare (una linea grigia segue il puntatore) e rilasciare su un altro
   quadretto. Se il collegamento non è possibile un messaggio dice perché
   ("Quadro già alimentato da un altro cavo", "Il quadro principale non ha
-  ingressi", "Nessuna uscita libera", ...);
+  ingressi", "Nessuna uscita libera", ...); rilasciando sul vuoto o sullo
+  stesso quadro un messaggio dice dove rilasciare;
+- **tocco su telefono e tablet** (funziona anche con il clic del mouse):
+  toccare un quadro (un riquadro grigio lo evidenzia e compare "Tocca il
+  quadretto da alimentare"), poi toccare il quadretto da alimentare: il cavo
+  è creato. Toccare di nuovo lo stesso quadro, toccare il pavimento vuoto o
+  premere Esc annulla la scelta. Col dito basta toccare vicino al quadretto
+  (circa 18 pixel) e un tocco che si sposta di poco resta un tocco;
+- all'accensione dello strumento la riga di stato del riquadro spiega come
+  collegare (anche su telefono, dove il riquadro sta sopra la pianta e le
+  liste scorrono);
 - **spie**: ogni quadro ha una piccola spia in cima, verde se è alimentato,
   grigio scuro se no. Un cavo che porta corrente è giallo acceso, uno senza
   corrente è marrone scuro;
-- clic su un cavo per selezionarlo (alone grigio), poi Canc oppure "Elimina
-  cavo" per toglierlo: si spengono subito il quadretto collegato e tutti
-  quelli che prendevano corrente attraverso di lui;
+- clic su un cavo per selezionarlo (alone grigio), poi Canc (o Backspace)
+  oppure "Elimina cavo" per toglierlo: si spengono subito il quadretto
+  collegato e tutti quelli che prendevano corrente attraverso di lui;
+- Esc annulla un trascinamento in corso o la scelta del quadro di partenza
+  (anche caricare o ripristinare la pianta la annulla);
 - il riquadro elenca i cavi con la lunghezza ("main-1 → s1-b1: 12,40 m",
   distanza in pianta tra i centri dei due quadri) e lo stato di ogni quadro
-  ("Alimentato da main-1", "Non alimentato"); lo stesso stato compare nel
+  ("Alimentato da main-1", "Non alimentato"; i quadri principali "Fonte
+  (quadro principale)"); lo stesso stato compare nel
   riquadro "Quadretti" per il quadretto selezionato;
 - spostando un quadretto (anche in un altro stand) i suoi cavi lo seguono;
   eliminandolo si eliminano anche i suoi cavi;

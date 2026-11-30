@@ -15,10 +15,15 @@
  *
  * Pure part (Node and browser; EC.powerCore in the browser):
  *   computePower(layout) -> {powered: [boardId], feeder: {boardId: mainId},
- *     liveCables: [cableId]}: BFS from every main board (layout order) along
- *     cables output -> input; a cable is live when its source is powered.
- *     Cycles are safe (a loop of stand boards with no main board stays off).
- *     A main board feeds itself (feeder[m] = m).
+ *     liveCables: [cableId]}: one breadth-first search started from every
+ *     main board at once (queued in layout order) along cables output ->
+ *     input. Feeder rule: a stand board reachable from several main boards
+ *     is fed by the one with the fewest hops (cables) to it; on equal hops,
+ *     by the main board that comes first in layout order. A cable is live
+ *     when its source is powered and its target exists and is not a main
+ *     board. Cycles are safe (a loop of stand boards with no main board
+ *     stays off). A main board feeds itself (feeder[m] = m). Ids are plain
+ *     keys ('toString', '__proto__' work).
  *   cableLength(layout, cable) -> metres between the two board centres in
  *     plan (horizontal), rounded to 2 decimals; null when a board is missing.
  *   addCable(layout, fromBoardId, toBoardId, opts?) -> {ok:true, layout, id} |
@@ -36,6 +41,7 @@
  *   powerText(layout, boardId) -> 'Alimentato da <main id>' | 'Non alimentato'
  *     | 'Fonte (quadro principale)' for a main board | null (unknown board).
  *   cableText(layout, cable) -> 'main-1 → s1-b1: 12,40 m'.
+ *   CABLE_Y: height of the cable tube centre (stands.js draws it there).
  *   POWER_COLORS: live cable bright yellow (emissive), dead cable dark
  *     red-brown, board LED green when powered / dark grey when not, and the
  *     neutral grey of the tool overlays (rubber band, selected cable halo).
@@ -47,21 +53,34 @@
  *   EC.initCables(canvas, toolbar), after EC.initBoards (once only). Adds to
  *   EC.editor: addCable(fromBoardId, toBoardId) -> id | null (the error goes
  *   to the status line), removeCable(cableId) -> boolean, selectCable(id|null)
- *   -> boolean, isCablesActive(), setCablesActive(bool). Edits apply to
+ *   -> boolean, isCablesActive(), setCablesActive(bool), armedCableSource()
+ *   -> boardId | null, cancelCable() (drops a drag in progress and the armed
+ *   source; files.js calls it on load and reset). Edits apply to
  *   EC.state.layout, then EC.rebuild() and EC.refreshWarnings() (when defined).
  *   EC.state.selection is {type:'cable', id} for a cable.
  *   UI: toolbar button [data-tool="cables"] "Cavi", shown only in top view;
  *   it excludes "Pareti" and "Quadretti" (each tool switches the others off).
  *   #cables-panel: "Elimina cavo" (#delete-cable), the status line
- *   #cable-status (textContent only), #cable-list (one line per cable,
- *   cableText; a click selects it) and #power-list (every board with
- *   powerText). With the tool on, in top view: pointer down on a board, drag
- *   and release on another board creates a cable (first free output of the
- *   source -> input of the target); a grey rubber-band line follows the
- *   pointer; an invalid drop shows the Italian error. A click on a cable
- *   (screen distance to the line within a few pixels) selects it with a grey
- *   halo; Canc / Delete (Backspace outside inputs) removes it, Esc cancels a
- *   drag. A press on empty floor deselects and pans as usual. Pointer events
+ *   #cable-status (textContent only; class 'info' for instructions, none for
+ *   errors), #cable-list (one line per cable, cableText; a click selects it)
+ *   and #power-list (every board with powerText). The lists are refilled by
+ *   EC.refreshCables(), which EC.refreshWarnings() calls after every layout
+ *   change (edit, load, reset). Turning the tool on shows the instruction in
+ *   the status line (the .hint is hidden on phones). With the tool on, in
+ *   top view: pointer down on a board, drag and release on another board
+ *   creates a cable (first free output of the source -> input of the
+ *   target); a grey rubber-band line follows the pointer; an invalid drop
+ *   shows the Italian error, a drop on nothing or back on the source board
+ *   an Italian hint. Tap-to-connect (touch and mouse): a tap / click on a
+ *   board arms it as source (grey square around it, status 'Tocca il
+ *   quadretto da alimentare'); a tap on another board creates the cable;
+ *   a tap on the armed board again, a tap on empty floor, Esc, a load or a
+ *   reset disarm it. Touch picks the nearest board within 18 px and starts
+ *   a drag after 8 px (mouse: 6 px and 3 px), so a jittery tap is a tap. A
+ *   click on a cable (screen distance to the line within a few pixels)
+ *   selects it with a grey halo; Canc / Delete / Backspace (outside inputs)
+ *   removes it, Esc cancels a drag or disarms. A press on empty floor
+ *   deselects and pans as usual. Pointer events
  *   are taken in the window capture phase like the wall and board tools, so
  *   a cable drag never pans the view; keys are ignored while typing in an
  *   input and while dragging; a mode change cancels the drag. In top view
@@ -101,8 +120,17 @@
   function cablesOf(layout) {
     return layout && Array.isArray(layout.cables) ? layout.cables : [];
   }
+  // Maps keyed by id have no prototype, so ids such as 'toString' or
+  // '__proto__' are ordinary keys.
+  function dict() {
+    return Object.create(null);
+  }
+  // Own enumerable property on a plain object, even for '__proto__'.
+  function put(obj, key, value) {
+    Object.defineProperty(obj, key, { value: value, enumerable: true, writable: true, configurable: true });
+  }
   function byId(boards) {
-    var m = {};
+    var m = dict();
     boards.forEach(function (b) { if (!has.call(m, b.id)) m[b.id] = b; });
     return m;
   }
@@ -117,7 +145,7 @@
   function computePower(layout) {
     var boards = boardsOf(layout);
     var map = byId(boards);
-    var out = {};
+    var out = dict();
     cablesOf(layout).forEach(function (c) {
       (has.call(out, c.fromBoardId) ? out[c.fromBoardId] : (out[c.fromBoardId] = [])).push(c);
     });
@@ -127,17 +155,18 @@
     var queue = [];
     boards.forEach(function (b) {
       if (b.kind !== 'main' || has.call(feeder, b.id)) return;
-      feeder[b.id] = b.id;
+      put(feeder, b.id, b.id);
       powered.push(b.id);
       queue.push(b.id);
     });
     for (var i = 0; i < queue.length; i++) {
       var src = queue[i];
       (has.call(out, src) ? out[src] : []).forEach(function (c) {
-        live.push(c.id);
         var t = has.call(map, c.toBoardId) ? map[c.toBoardId] : null;
-        if (!t || t.kind === 'main' || has.call(feeder, t.id)) return;
-        feeder[t.id] = feeder[src];
+        if (!t || t.kind === 'main') return; // no target, or not an input: carries nothing
+        live.push(c.id);
+        if (has.call(feeder, t.id)) return;
+        put(feeder, t.id, feeder[src]);
         powered.push(t.id);
         queue.push(t.id);
       });
@@ -155,8 +184,8 @@
 
   // Ports already taken: {'<boardId>#<port>': true} for outputs and inputs.
   function usedPorts(cables) {
-    var outs = {};
-    var ins = {};
+    var outs = dict();
+    var ins = dict();
     cables.forEach(function (c) {
       outs[c.fromBoardId + '#' + c.fromPort] = true;
       ins[c.toBoardId + '#' + c.toPort] = true;
@@ -169,7 +198,7 @@
   }
 
   function newCableId(cables) {
-    var taken = {};
+    var taken = dict();
     var n = 0;
     cables.forEach(function (c) {
       taken[c.id] = true;
@@ -249,9 +278,9 @@
   // first cable wins. Does not check the field types (state.js does).
   function sanitizeCables(boards, cables) {
     var map = byId(boards || []);
-    var outs = {};
-    var ins = {};
-    var ids = {};
+    var outs = dict();
+    var ins = dict();
+    var ids = dict();
     return (cables || []).filter(function (c) {
       var a = has.call(map, c.fromBoardId) ? map[c.fromBoardId] : null;
       var b = has.call(map, c.toBoardId) ? map[c.toBoardId] : null;
@@ -280,11 +309,13 @@
     return cable.fromBoardId + ' → ' + cable.toBoardId + ': ' + (len === null ? '-' : deps().formatMetres(len, 2) + ' m');
   }
 
+  var CABLE_Y = 0.04; // cable tube centre: lying on the floor (stands.js draws it, the tool picks it)
+
   var core = {
     computePower: computePower, cableLength: cableLength, addCable: addCable, removeCable: removeCable,
     removeBoardCables: removeBoardCables, sanitizeCables: sanitizeCables, powerText: powerText, cableText: cableText
   };
-  var API = Object.assign({ POWER_COLORS: POWER_COLORS }, core);
+  var API = Object.assign({ POWER_COLORS: POWER_COLORS, CABLE_Y: CABLE_Y }, core);
 
   if (typeof module !== 'undefined') {
     module.exports = API;
@@ -295,10 +326,13 @@
   // Browser tool
   // ===========================================================================
 
+  // Mouse / pen, then touch (a finger covers a 3 x 1.5 px board at phone fit zoom).
   var PICK_TOL_PX = 6; // board footprint growth for the fallback pick
+  var TOUCH_PICK_TOL_PX = 18;
   var CABLE_PICK_PX = 8; // click distance to a cable line
   var DRAG_START_PX = 3; // movement before a press becomes a drag
-  var CABLE_Y = 0.04; // tube centre: lying on the floor
+  var TOUCH_DRAG_START_PX = 8;
+  var SOURCE_PX = 8; // armed source highlight: board footprint grown by this
   var TOP_CABLE_PX = 3; // minimum drawn width of a cable in the top view
   var RUBBER_PX = 3; // rubber band width
   var HALO_PX = 11; // selected cable halo width
@@ -311,7 +345,8 @@
     var api = EC.api;
 
     var active = false;
-    var drag = null; // {pointerId, fromId, sx, sy, moved, cur:{x,z}}
+    var drag = null; // {pointerId, touch, fromId, sx, sy, moved, cur:{x,z}}
+    var armed = null; // board id armed by a tap (tap-to-connect), or null
 
     // ---- UI -------------------------------------------------------------
     var btnTool = toolbar && toolbar.querySelector('[data-tool="cables"]');
@@ -320,7 +355,7 @@
     var status = document.getElementById('cable-status');
     var cableList = document.getElementById('cable-list');
     var powerList = document.getElementById('power-list');
-    var listed = null; // layout the lists were filled from
+    var INSTRUCTION = 'Trascina da un quadro a un altro, oppure tocca un quadro e poi quello da alimentare. Tocca un cavo per selezionarlo';
 
     function inTop() {
       return EC.mode === 'top';
@@ -328,8 +363,11 @@
     function render() {
       if (typeof api.render === 'function') api.render();
     }
-    function say(text) {
-      if (status) status.textContent = text || '';
+    // Errors in the status colour; instructions (info) in neutral white.
+    function say(text, info) {
+      if (!status) return;
+      status.textContent = text || '';
+      status.classList.toggle('info', !!info);
     }
     function findBoard(id) {
       var bs = EC.state.layout.boards;
@@ -345,7 +383,6 @@
     }
     function fillLists() {
       var layout = EC.state.layout;
-      listed = layout;
       var sel = selectedCable();
       if (cableList) {
         while (cableList.firstChild) cableList.removeChild(cableList.firstChild);
@@ -365,9 +402,8 @@
         var feeder = computePower(layout).feeder;
         layout.boards.forEach(function (b) {
           var li = document.createElement('li');
-          li.textContent = b.id + ': ' + (b.kind === 'main' ? 'Fonte (quadro principale)'
-            : has.call(feeder, b.id) ? 'Alimentato da ' + feeder[b.id] : 'Non alimentato');
-          li.className = b.kind === 'main' || has.call(feeder, b.id) ? 'on' : 'off';
+          li.textContent = b.id + ': ' + powerText(layout, b.id);
+          li.className = has.call(feeder, b.id) ? 'on' : 'off'; // main boards feed themselves
           powerList.appendChild(li);
         });
       }
@@ -399,7 +435,13 @@
     halo.userData.kind = 'cableOverlay';
     halo.renderOrder = 4;
     halo.visible = false;
-    overlay.add(rubber, halo);
+    // Armed source (tap-to-connect): a grey square under the board.
+    var source = new THREE.Mesh(unit, new THREE.MeshBasicMaterial({ color: POWER_COLORS.overlay, transparent: true, opacity: 0.8, depthWrite: false }));
+    source.name = 'cableSource';
+    source.userData.kind = 'cableOverlay';
+    source.renderOrder = 4;
+    source.visible = false;
+    overlay.add(rubber, halo, source);
     api.scene.add(overlay);
 
     function pxPerM(cam) {
@@ -433,7 +475,16 @@
       overlay.visible = show;
       rubber.visible = false;
       halo.visible = false;
+      source.visible = false;
       if (!show) return;
+      var arm = armed && findBoard(armed);
+      if (arm) {
+        var grow = 2 * SOURCE_PX / ppm;
+        source.position.set(arm.x, 0.02, arm.z);
+        source.rotation.set(0, arm.rot, 0);
+        source.scale.set(arm.w + grow, 0.01, arm.d + grow);
+        source.visible = true;
+      }
       if (drag && drag.moved && drag.cur) {
         var from = findBoard(drag.fromId);
         if (from) {
@@ -448,7 +499,6 @@
         bar(halo, a, b, 0.015, HALO_PX, ppm);
         halo.visible = true;
       }
-      if (listed !== EC.state.layout && panel && !panel.hidden) fillLists(); // layout replaced (load, reset)
       overlay.updateMatrixWorld(true);
     };
 
@@ -479,13 +529,24 @@
         if (editor.isActive && editor.isActive()) editor.setActive(false);
         if (editor.isBoardsActive && editor.isBoardsActive()) editor.setBoardsActive(false);
       } else {
-        cancelDrag();
+        cancelCable();
         say('');
         if (EC.state.selection && EC.state.selection.type === 'cable') EC.state.selection = null;
       }
       syncUi();
+      if (active) say(INSTRUCTION, true);
       render();
       return active;
+    }
+    function arm(id) {
+      armed = id;
+      say(id ? 'Tocca il quadretto da alimentare' : '', !!id);
+      render();
+    }
+    // Drops a drag in progress and the armed source (mode change, load, reset).
+    function cancelCable() {
+      cancelDrag();
+      if (armed) arm(null);
     }
 
     Object.assign(editor, {
@@ -507,8 +568,16 @@
       },
       selectCable: selectCable,
       isCablesActive: function () { return active; },
-      setCablesActive: setActive
+      setCablesActive: setActive,
+      armedCableSource: function () { return armed; },
+      cancelCable: cancelCable
     });
+    // Called by EC.refreshWarnings after every layout change (edit, load, reset).
+    EC.refreshCables = function () {
+      if (armed && !findBoard(armed)) arm(null); // its board is gone
+      if (panel && !panel.hidden) fillLists();
+      if (btnDel) btnDel.disabled = !selectedCable();
+    };
 
     // ---- picking --------------------------------------------------------
     var raycaster = new THREE.Raycaster();
@@ -529,7 +598,7 @@
     }
     // Same rules as the Quadretti tool: raycast of the board boxes, then the
     // footprint grown by a few pixels (small boards seen from far above).
-    function pickBoard(clientX, clientY) {
+    function pickBoard(clientX, clientY, tolPx) {
       var cam = EC.getActiveCamera();
       var meshes = [];
       api.root.boards.traverse(function (o) { if (o.isMesh && o.userData.kind === 'board') meshes.push(o); });
@@ -539,7 +608,7 @@
       var p = worldAt(clientX, clientY);
       var ppm = pxPerM(cam);
       if (!p || !ppm) return null;
-      var tol = PICK_TOL_PX / ppm;
+      var tol = (tolPx || PICK_TOL_PX) / ppm;
       var best = null;
       EC.state.layout.boards.forEach(function (b) {
         var dx = p.x - b.x;
@@ -592,15 +661,16 @@
       if (e.target !== canvas || !active || !inTop()) return;
       if (drag) { swallow(e); return; } // a second finger during a cable drag: ignore
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      var id = pickBoard(e.clientX, e.clientY);
-      if (id) { // start a cable from this board (main boards too: the lock is about moving)
-        drag = { pointerId: e.pointerId, fromId: id, sx: e.clientX, sy: e.clientY, moved: false, cur: null };
+      var touch = e.pointerType === 'touch';
+      var id = pickBoard(e.clientX, e.clientY, touch ? TOUCH_PICK_TOL_PX : PICK_TOL_PX);
+      if (id) { // a drag or a tap from this board (main boards too: the lock is about moving)
+        drag = { pointerId: e.pointerId, touch: touch, fromId: id, sx: e.clientX, sy: e.clientY, moved: false, cur: null };
         try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
         canvas.style.cursor = 'crosshair';
-        say('');
         swallow(e);
         return;
       }
+      if (armed) arm(null); // a tap anywhere but on a board disarms
       var cid = pickCable(e.clientX, e.clientY);
       if (cid) {
         selectCable(cid);
@@ -619,7 +689,7 @@
       }
       if (e.pointerId !== drag.pointerId) { if (e.target === canvas) swallow(e); return; }
       swallow(e);
-      if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < DRAG_START_PX) return;
+      if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < (drag.touch ? TOUCH_DRAG_START_PX : DRAG_START_PX)) return;
       drag.moved = true;
       var p = worldAt(e.clientX, e.clientY);
       if (p) drag.cur = p;
@@ -631,10 +701,20 @@
       var d = drag;
       cancelDrag();
       e.stopPropagation();
-      if (e.type === 'pointerup' && d.moved) {
-        var target = pickBoard(e.clientX, e.clientY);
+      if (e.type === 'pointerup' && d.moved) { // drag and drop
+        if (armed) arm(null);
+        var target = pickBoard(e.clientX, e.clientY, d.touch ? TOUCH_PICK_TOL_PX : PICK_TOL_PX);
         if (!target) say('Rilascia il cavo su un quadretto');
-        else if (target !== d.fromId) editor.addCable(d.fromId, target); // errors go to the status line
+        else if (target === d.fromId) say('Rilascia il cavo su un altro quadretto (o tocca un quadro e poi l\'altro)');
+        else editor.addCable(d.fromId, target); // errors go to the status line
+      } else if (e.type === 'pointerup') { // a tap / click on a board: tap-to-connect
+        if (!armed) arm(d.fromId);
+        else if (armed === d.fromId) arm(null);
+        else {
+          var fromId = armed;
+          armed = null;
+          editor.addCable(fromId, d.fromId); // success clears the status, an error stays in it
+        }
       }
       render();
     }
@@ -649,8 +729,8 @@
     }
     document.addEventListener('keydown', function (e) {
       if (!active || !inTop() || typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'Escape' && drag) {
-        cancelDrag();
+      if (e.key === 'Escape' && (drag || armed)) {
+        cancelCable();
         render();
         e.preventDefault();
         return;
@@ -675,7 +755,7 @@
     });
 
     window.addEventListener('ec:modechange', function () {
-      cancelDrag();
+      cancelCable();
       syncUi();
     });
 
@@ -687,6 +767,7 @@
   window.EC = Object.assign(window.EC || {}, {
     powerCore: core,
     POWER_COLORS: POWER_COLORS,
+    CABLE_Y: CABLE_Y,
     initCables: initCables,
     power: { compute: function () { return computePower(window.EC.state.layout); } }
   });

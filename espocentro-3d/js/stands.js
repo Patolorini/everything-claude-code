@@ -22,7 +22,7 @@
  *     the box), userData {kind:'boardLed', boardId, powered}: lit green when
  *     the board is powered (power.js computePower), dark grey when not;
  *   - one thin tube (radius CABLE_R = 0.02) per cable in root.cables, lying
- *     on the floor (centre y = CABLE_Y) in a straight line between the two
+ *     on the floor (centre y = EC.CABLE_Y, power.js) in a straight line between the two
  *     board centres, userData {kind:'cable', cableId, live}: bright yellow
  *     and emissive when live, dark red-brown when not (POWER_COLORS, power.js).
  *     Cables to a missing board are skipped.
@@ -39,8 +39,7 @@
   var ROD_R = 0.03; // rod radius: thick enough to read from the walk view
   var LANTERN_R = 0.16;
   var LED_R = 0.06; // board status LED
-  var CABLE_R = 0.02; // power cable: one cable per connection
-  var CABLE_Y = 0.04; // cable centre: lying on the floor
+  var CABLE_R = 0.02; // power cable: one cable per connection (centre height: power.js CABLE_Y)
   // Hex colours. Everything structural is a neutral grey; only the boards
   // are coloured (tests/palette.test.js).
   var COLORS = {
@@ -163,16 +162,16 @@
     var PC = EC.POWER_COLORS;
     if (P && PC) {
       var power = P.computePower(layout);
-      var on = {};
+      var on = Object.create(null); // keyed by id: no prototype ('toString', '__proto__')
       power.powered.forEach(function (id) { on[id] = true; });
-      var live = {};
+      var live = Object.create(null);
       power.liveCables.forEach(function (id) { live[id] = true; });
       var ledGeo = new THREE.SphereGeometry(LED_R, 12, 8);
       var ledMats = {
         on: new THREE.MeshLambertMaterial({ color: PC.ledOn, emissive: PC.ledOnEmissive }),
         off: new THREE.MeshLambertMaterial({ color: PC.ledOff, emissive: 0x000000 })
       };
-      var pos = {};
+      var pos = Object.create(null);
       (layout.boards || []).forEach(function (b) {
         pos[b.id] = b;
         var led = new THREE.Mesh(ledGeo, on[b.id] ? ledMats.on : ledMats.off);
@@ -194,7 +193,7 @@
         var len = Math.max(dir.length(), 0.01);
         var tube = new THREE.Mesh(new THREE.CylinderGeometry(CABLE_R, CABLE_R, len, 8), live[c.id] ? cableMats.live : cableMats.dead);
         if (dir.lengthSq() > 1e-12) tube.quaternion.setFromUnitVectors(up, dir.normalize());
-        tube.position.set((a.x + b.x) / 2, CABLE_Y, (a.z + b.z) / 2);
+        tube.position.set((a.x + b.x) / 2, EC.CABLE_Y, (a.z + b.z) / 2);
         tube.userData = { kind: 'cable', cableId: c.id, live: !!live[c.id] };
         tube.name = c.id;
         cableGroup.add(tube);
