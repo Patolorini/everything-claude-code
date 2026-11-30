@@ -28,9 +28,17 @@
  *   isLocked(board, opts): a main board while opts.unlockMain is not true.
  *   boardsOf(layout, standId): the boards of one stand (main boards belong to
  *   no stand).
- *   distances(board, walls, hall) = boardDistances (geometry.js).
- *   labelText({wall, hallEdge}) -> "Parete: X.XX m · Bordo: Y.YY m"
- *   ("Parete: -" when there is no wall).
+ *   distances(board, walls, hall) = boardDistances (geometry.js): gaps from
+ *   the board footprint (edge), not its centre.
+ *   standBoxes(layout) -> {standId: {x0, x1, z0, z1}} (wall bounding boxes);
+ *   standAt(layout, {x, z}) -> the stand whose box contains the point (the
+ *   smallest when several do) | null.
+ *   reassignStand(layout, id) -> {layout, boardId} with the board's standId
+ *   set to standAt(its centre) when that is another stand; null when nothing
+ *   changes (unknown id, main board: standId stays null, centre in no stand,
+ *   same stand). The browser tool calls it when a board drag ends.
+ *   labelText({wall, hallEdge}) -> "Parete: 4,70 m · Bordo: 2,00 m"
+ *   (formatMetres(v, 2), decimal comma; "Parete: -" when there is no wall).
  *
  * Browser part, EC.initBoards(canvas, toolbar), after EC.initEditor (once
  * only). Adds to EC.editor:
@@ -45,9 +53,12 @@
  *   EC.state.selection is {type:'board', id} for a board.
  *   UI: toolbar button [data-tool="boards"] "Quadretti" next to "Pareti",
  *   shown only in top view; the two tools exclude each other. #boards-panel:
- *   "Aggiungi quadretto" (#add-board: adds to the selected stand, or 's1',
- *   inside the stand footprint), rotate / delete buttons, the checkbox
- *   "Sblocca quadri principali" (#unlock-main), numeric w/d/h inputs
+ *   "Aggiungi quadretto" (#add-board: adds to the selected stand, or 's1'
+ *   with the status "Nessuno stand selezionato: aggiunto a s1", inside the
+ *   stand footprint), rotate / delete buttons, the checkbox
+ *   "Sblocca quadri principali" (#unlock-main), a "Snap" checkbox
+ *   (#board-snap-toggle) kept in sync with #snap-toggle and EC.state.snapOn,
+ *   numeric w/d/h inputs
  *   (#board-w/d/h: a value that is not a finite number > 0 is rejected and
  *   the inputs go back to the board's values) and #board-list, the boards of
  *   the selected stand (the stand of the selected board, or the stand last
@@ -76,10 +87,10 @@
   function deps() {
     if (typeof module !== 'undefined') {
       var g = require('./geometry.js');
-      return { C: require('./config.js').CONFIG, snap: g.snap, clampToHall: g.clampToHall, boardDistances: g.boardDistances };
+      return { C: require('./config.js').CONFIG, snap: g.snap, clampToHall: g.clampToHall, boardDistances: g.boardDistances, formatMetres: require('./warnings.js').formatMetres };
     }
-    var EC = window.EC;
-    return { C: EC.CONFIG, snap: EC.snap, clampToHall: EC.clampToHall, boardDistances: EC.boardDistances };
+    var EC = window.EC; // formatMetres comes from warnings.js, loaded later but read at call time
+    return { C: EC.CONFIG, snap: EC.snap, clampToHall: EC.clampToHall, boardDistances: EC.boardDistances, formatMetres: EC.formatMetres };
   }
 
   function fin() {
@@ -228,13 +239,52 @@
     return layout.boards.filter(function (b) { return b.standId === standId; });
   }
 
+  // Bounding box of each stand's walls: {standId: {x0, x1, z0, z1}}.
+  function standBoxes(layout) {
+    var boxes = {};
+    ((layout && layout.walls) || []).forEach(function (w) {
+      var s = boxes[w.standId] || (boxes[w.standId] = { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity });
+      s.x0 = Math.min(s.x0, w.x1, w.x2);
+      s.x1 = Math.max(s.x1, w.x1, w.x2);
+      s.z0 = Math.min(s.z0, w.z1, w.z2);
+      s.z1 = Math.max(s.z1, w.z1, w.z2);
+    });
+    return boxes;
+  }
+
+  // The stand whose bounding box contains p (the smallest one when nested), or null.
+  function standAt(layout, p) {
+    var boxes = standBoxes(layout);
+    var best = null;
+    Object.keys(boxes).forEach(function (id) {
+      var s = boxes[id];
+      if (p.x < s.x0 || p.x > s.x1 || p.z < s.z0 || p.z > s.z1) return;
+      var area = (s.x1 - s.x0) * (s.z1 - s.z0);
+      if (!best || area < best.area) best = { id: id, area: area };
+    });
+    return best ? best.id : null;
+  }
+
+  // After a drop: a stand board whose centre lies inside another stand's box
+  // joins that stand. null when nothing changes (unknown id, main board,
+  // centre in no stand, or already in that stand).
+  function reassignStand(layout, id) {
+    var i = indexOf(layout, id);
+    if (i < 0) return null;
+    var b = layout.boards[i];
+    if (b.kind === 'main') return null;
+    var sid = standAt(layout, { x: b.x, z: b.z });
+    if (!sid || sid === b.standId) return null;
+    return withBoard(layout, i, Object.assign({}, b, { standId: sid }));
+  }
+
   function distances(board, walls, hall) {
     var d = deps();
     return d.boardDistances(board, walls, hall || d.C.hall);
   }
 
   function metres(v) {
-    return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) + ' m' : '-';
+    return typeof v === 'number' && Number.isFinite(v) ? deps().formatMetres(v, 2) + ' m' : '-';
   }
 
   function labelText(dist) {
@@ -243,7 +293,8 @@
 
   var core = {
     add: add, move: move, rotate: rotate, remove: remove, setSize: setSize,
-    isLocked: isLocked, boardsOf: boardsOf, distances: distances, labelText: labelText
+    isLocked: isLocked, boardsOf: boardsOf, distances: distances, labelText: labelText,
+    standBoxes: standBoxes, standAt: standAt, reassignStand: reassignStand
   };
   var API = { boardCore: core };
 
@@ -284,6 +335,8 @@
     var btnRot = document.getElementById('rotate-board');
     var btnDel = document.getElementById('delete-board');
     var unlockBox = document.getElementById('unlock-main');
+    var snapBox = document.getElementById('board-snap-toggle'); // mirrors #snap-toggle
+    var wallSnapBox = document.getElementById('snap-toggle');
     var sizeInputs = { w: document.getElementById('board-w'), d: document.getElementById('board-d'), h: document.getElementById('board-h') };
     var status = document.getElementById('board-status');
     var standName = document.getElementById('board-stand');
@@ -351,6 +404,7 @@
       if (btnRot) btnRot.disabled = !editableSel;
       if (btnDel) btnDel.disabled = !editableSel;
       if (unlockBox) unlockBox.checked = unlockMain;
+      if (snapBox) snapBox.checked = !!EC.state.snapOn;
       fillSizes(b);
       fillList();
     }
@@ -510,27 +564,8 @@
       });
       return best && best.id;
     }
-    function standBoxes() {
-      var boxes = {};
-      EC.state.layout.walls.forEach(function (w) {
-        var s = boxes[w.standId] || (boxes[w.standId] = { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity });
-        s.x0 = Math.min(s.x0, w.x1, w.x2);
-        s.x1 = Math.max(s.x1, w.x1, w.x2);
-        s.z0 = Math.min(s.z0, w.z1, w.z2);
-        s.z1 = Math.max(s.z1, w.z1, w.z2);
-      });
-      return boxes;
-    }
     function standAt(p) {
-      var boxes = standBoxes();
-      var best = null;
-      Object.keys(boxes).forEach(function (id) {
-        var s = boxes[id];
-        if (p.x < s.x0 || p.x > s.x1 || p.z < s.z0 || p.z > s.z1) return;
-        var area = (s.x1 - s.x0) * (s.z1 - s.z0);
-        if (!best || area < best.area) best = { id: id, area: area };
-      });
-      return best && best.id;
+      return core.standAt(EC.state.layout, p);
     }
 
     // ---- pointer input (window capture: runs before walk.js) ------------
@@ -590,9 +625,19 @@
 
     function pointerEnd(e) {
       if (!drag || e.pointerId !== drag.pointerId) return;
+      var id = drag.id;
+      var moved = drag.moved;
       cancelDrag();
       canvas.style.cursor = 'grab';
       e.stopPropagation();
+      // Dropped inside another stand: the board (and the stand list) follow it.
+      if (moved && commit(reassignStand(EC.state.layout, id))) {
+        var b = selectedBoard();
+        if (b && b.id === id) {
+          currentStandId = b.standId;
+          syncUi();
+        }
+      }
     }
     window.addEventListener('pointerup', pointerEnd, true);
     window.addEventListener('pointercancel', pointerEnd, true);
@@ -618,7 +663,7 @@
 
     // ---- buttons and inputs ---------------------------------------------
     function standCentre(sid) {
-      var s = standBoxes()[sid];
+      var s = core.standBoxes(EC.state.layout)[sid];
       if (s) return { x: (s.x0 + s.x1) / 2, z: (s.z0 + s.z1) / 2 };
       var cam = EC.nav && EC.nav.topCamera;
       return cam ? { x: cam.position.x, z: cam.position.z } : { x: C.hall.length / 2, z: C.hall.width / 2 };
@@ -629,11 +674,13 @@
       if (active && editor.isActive && editor.isActive()) setActive(false);
     });
     if (btnAdd) btnAdd.addEventListener('click', function () {
-      var sid = currentStand() || 's1';
+      var picked = currentStand();
+      var sid = picked || 's1';
       var n = boardsOf(EC.state.layout, sid).length;
       var c = standCentre(sid);
       var id = editor.addBoard(sid, c.x + ADD_OFFSETS_X[n % 3], c.z + ADD_OFFSETS_Z[Math.floor(n / 3) % ADD_OFFSETS_Z.length]);
       if (id) selectBoard(id);
+      if (id) setStatus(picked ? '' : 'Nessuno stand selezionato: aggiunto a s1');
     });
     if (btnRot) btnRot.addEventListener('click', function () {
       var b = selectedBoard();
@@ -644,6 +691,14 @@
       if (b) editor.deleteBoard(b.id);
     });
     if (unlockBox) unlockBox.addEventListener('change', function () { editor.setMainUnlocked(unlockBox.checked); });
+    // Snap: one setting (EC.state.snapOn), two checkboxes kept in sync.
+    if (snapBox) snapBox.addEventListener('change', function () {
+      EC.state.snapOn = !!snapBox.checked;
+      if (wallSnapBox) wallSnapBox.checked = EC.state.snapOn;
+    });
+    if (wallSnapBox) wallSnapBox.addEventListener('change', function () { // after the wall editor's own listener
+      if (snapBox) snapBox.checked = !!wallSnapBox.checked;
+    });
     function readSize(el) {
       var t = el ? String(el.value).trim() : '';
       return t === '' ? NaN : Number(t);

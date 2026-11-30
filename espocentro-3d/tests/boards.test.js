@@ -228,17 +228,19 @@ test('boardsOf lists the boards of one stand only', () => {
   assert.equal(core.boardsOf(layout, null).length, 0, 'main boards belong to no stand');
 });
 
-test('labelText formats wall and hall-edge distances with 2 decimals', () => {
-  assert.equal(core.labelText({ wall: 1.234, hallEdge: 2 }), 'Parete: 1.23 m · Bordo: 2.00 m');
-  assert.equal(core.labelText({ wall: Infinity, hallEdge: 0.005 }), 'Parete: - · Bordo: 0.01 m');
+test('labelText formats wall and hall-edge distances with 2 decimals and a decimal comma', () => {
+  assert.equal(core.labelText({ wall: 4.7, hallEdge: 2 }), 'Parete: 4,70 m · Bordo: 2,00 m');
+  assert.equal(core.labelText({ wall: 1.234, hallEdge: 2 }), 'Parete: 1,23 m · Bordo: 2,00 m');
+  assert.equal(core.labelText({ wall: Infinity, hallEdge: 0.005 }), 'Parete: - · Bordo: 0,01 m');
 });
 
-test('distances of a board 2 m from the hall edge read "Bordo: 2.00 m"', () => {
+test('distances of a board whose edge is 2 m from the hall edge read "Bordo: 2,00 m"', () => {
   const { layout } = frozen();
-  const a = core.add(layout, 's1', 35, 2);
+  // Footprint-based: centre z 2.15, depth 0.3 -> near edge at z 2.00.
+  const a = core.add(layout, 's1', 35, 2.15, { snapOn: false });
   const b = find(a.layout, a.boardId);
   const text = core.labelText(core.distances(b, a.layout.walls, HALL));
-  assert.match(text, /^Parete: \d+\.\d\d m · Bordo: 2\.00 m$/);
+  assert.match(text, /^Parete: \d+,\d\d m · Bordo: 2,00 m$/);
 });
 
 // ---- footprint clamp --------------------------------------------------------
@@ -316,4 +318,44 @@ test('a board at the clamped edge survives serialize -> parseLayout unchanged', 
   const parsed = parseLayout(serialize(l));
   assert.ok(parsed.ok);
   assert.deepEqual(parsed.layout.boards, l.boards);
+});
+
+// ---- stand reassignment on drop ---------------------------------------------
+
+test('standAt returns the stand whose wall bounding box contains the point, else null', () => {
+  const { layout } = frozen();
+  assert.equal(core.standAt(layout, { x: 7.7, z: 9.75 }), 's1'); // s1: x 5.8..9.7
+  assert.equal(core.standAt(layout, { x: 14.5, z: 9.75 }), 's2'); // s2: x 12.6..16.5
+  assert.equal(core.standAt(layout, { x: 11, z: 9.75 }), null); // aisle
+  assert.equal(core.standAt(layout, { x: 35, z: 2 }), null);
+});
+
+test('reassignStand moves a board whose centre is inside another stand to that stand', () => {
+  const { layout } = frozen();
+  const a = core.add(layout, 's1', 7.7, 9.8);
+  const m = core.move(a.layout, a.boardId, 14.5, 9.8); // into s2
+  const before = JSON.stringify(m.layout);
+  assert.equal(find(m.layout, a.boardId).standId, 's1', 'move alone keeps the stand');
+  const r = core.reassignStand(m.layout, a.boardId);
+  assert.ok(r);
+  assert.equal(r.boardId, a.boardId);
+  assert.equal(find(r.layout, a.boardId).standId, 's2');
+  assert.equal(JSON.stringify(m.layout), before, 'input not mutated');
+  assert.deepEqual(core.boardsOf(r.layout, 's2').map((b) => b.id), [a.boardId]);
+  assert.equal(core.boardsOf(r.layout, 's1').length, 0);
+  valid(r.layout);
+  const parsed = parseLayout(serialize(r.layout));
+  assert.ok(parsed.ok);
+  assert.equal(find(parsed.layout, a.boardId).standId, 's2', 'saved JSON carries the new stand');
+});
+
+test('reassignStand returns null when nothing changes: same stand, no stand, main board, unknown id', () => {
+  const { layout } = frozen();
+  const a = core.add(layout, 's1', 7.7, 9.8);
+  assert.equal(core.reassignStand(a.layout, a.boardId), null, 'already in its stand');
+  const out = core.move(a.layout, a.boardId, 11, 9.8); // aisle between s1 and s2
+  assert.equal(core.reassignStand(out.layout, a.boardId), null, 'outside every stand keeps the old stand');
+  const main = core.move(layout, 'main-1', 7.7, 9.8, UNLOCKED); // main board inside s1
+  assert.equal(core.reassignStand(main.layout, 'main-1'), null, 'main boards keep standId null');
+  assert.equal(core.reassignStand(layout, 'nope'), null);
 });

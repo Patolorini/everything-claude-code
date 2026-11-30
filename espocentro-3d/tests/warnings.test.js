@@ -78,9 +78,16 @@ test('displayWarnings reports a blocked exit once, with its id, before the gaps'
     .concat(square('s2', 20, 5, 2), square('s3', 22.4, 5, 2));
   const out = W.displayWarnings(walls, [EXIT, { id: 'exit-b', x: 50, z: 0, width: 3 }], 1.2);
   assert.equal(out.length, 2);
-  assert.deepEqual(out[0], { kind: 'exit', exitId: 'exit-a', x: 4, z: 0, value: 3 });
+  assert.deepEqual(out[0], { kind: 'exit', exitId: 'exit-a', label: 'exit-a', x: 4, z: 0, value: 3 });
   assert.equal(out[1].kind, 'gap');
   assert.equal(out[1].value, 0.4);
+});
+
+test('displayWarnings reports a wall in front of an exit (parallel at 0.3 m) as blocked', () => {
+  const out = W.displayWarnings([wall('a', 's1', 2.5, 0.3, 5.5, 0.3)], [EXIT], 1.2);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].kind, 'exit');
+  assert.equal(out[0].exitId, 'exit-a');
 });
 
 test('displayWarnings never mutates its inputs and tolerates missing arrays', () => {
@@ -93,9 +100,19 @@ test('displayWarnings never mutates its inputs and tolerates missing arrays', ()
 
 // ---- warningText ---------------------------------------------------------------
 
-test('warningText for a blocked exit says "Uscita bloccata"', () => {
-  assert.equal(W.warningText({ kind: 'exit', exitId: 'exit-left-1', x: 4, z: 0, value: 3 }, 1.2),
-    'Uscita bloccata: exit-left-1');
+test('warningText for a blocked exit says "Uscita bloccata" with the Italian exit label', () => {
+  assert.equal(W.warningText({ kind: 'exit', exitId: 'exit-left-1', label: 'uscita sinistra in alto', x: 4, z: 0, value: 3 }, 1.2),
+    'Uscita bloccata: uscita sinistra in alto');
+  // Without a label (e.g. an exit added by hand to CONFIG) the id is shown.
+  assert.equal(W.warningText({ kind: 'exit', exitId: 'exit-x', x: 4, z: 0, value: 3 }, 1.2), 'Uscita bloccata: exit-x');
+});
+
+test('displayWarnings carries the CONFIG exit label', () => {
+  const walls = [wall('a', 's1', 2.5, 0.3, 5.5, 0.3)];
+  const out = W.displayWarnings(walls, CONFIG.exits, CONFIG.minGap);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].exitId, 'exit-left-1');
+  assert.equal(W.warningText(out[0], CONFIG.minGap), 'Uscita bloccata: uscita sinistra in alto');
 });
 
 test('warningText for a narrow passage says "Passaggio < 1,2 m" with the measured value', () => {

@@ -19,19 +19,24 @@
  * Browser part, EC.initFiles() (once only; before the first EC.rebuild):
  *   Restores the autosave into EC.state.layout when it parses (else keeps the
  *   initial layout), silently. Sets EC.onLayoutChanged (called by
- *   EC.refreshWarnings after every edit, load and reset) to a 500 ms
- *   debounced autosave, flushed on pagehide. Wires the #file-panel buttons and
+ *   EC.refreshWarnings after every edit, load and reset) to: clear #status
+ *   (so an old "salvata" message does not linger after later edits), then a
+ *   500 ms debounced autosave, flushed on pagehide. Wires the #file-panel buttons and
  *   exposes EC.files:
  *     save()          saveLocal to the Salva slot; when that fails (no or
  *                     throwing localStorage) downloads FILE_NAME instead.
  *     download()      downloads the layout as FILE_NAME (Blob + <a download>).
- *     load()          the Salva slot when something is stored there, else
- *                     opens the file picker (#load-file).
+ *     load(skipConfirm)  the Salva slot when something is stored there, else
+ *                     opens the file picker (#load-file; no question yet).
  *     loadFromFile()  opens the file picker.
- *     loadText(text)  parseLayout; on ok replaces EC.state.layout, clears the
- *                     selection, EC.rebuild(), EC.refreshWarnings() -> true;
- *                     on error shows it and leaves EC.state.layout as it
- *                     was -> false.
+ *     loadText(text, skipConfirm)  parseLayout; on ok replaces EC.state.layout,
+ *                     clears the selection, EC.rebuild(), EC.refreshWarnings()
+ *                     -> true; on error shows it and leaves EC.state.layout as
+ *                     it was -> false.
+ *     load and loadText (also from the file picker) ask window.confirm after a
+ *     successful read and before replacing the current layout, unless
+ *     skipConfirm === true (the same bypass as reset); cancelling leaves the
+ *     layout as it was, shows "Caricamento annullato..." and returns false.
  *     reset(skipConfirm)  EC.initialLayout() after window.confirm (skipped
  *                     with skipConfirm === true) -> true | false.
  *     AUTOSAVE_KEY.
@@ -140,7 +145,13 @@
     var autosave = debounce(function () {
       EC.saveLocal(EC.state.layout, autoStorage()); // returns {ok:false} on failure; never throws
     }, AUTOSAVE_MS);
-    EC.onLayoutChanged = autosave;
+    // Every edit, load and reset ends here: clear the status line now (not in
+    // the debounced call, which could wipe a message shown just after), then
+    // autosave. load / reset show their own message right after this.
+    EC.onLayoutChanged = function () {
+      say('');
+      autosave();
+    };
     window.addEventListener('pagehide', function () { autosave.flush(); });
 
     // ---- actions --------------------------------------------------------
@@ -170,6 +181,17 @@
       EC.state.selection = null;
     }
 
+    // window.confirm unless skipConfirm === true (the bypass hook shared by
+    // Ripristina and Carica); a refusal (or a throwing confirm) says so.
+    function confirmed(question, skipConfirm) {
+      if (skipConfirm === true) return true;
+      var ok = false;
+      try { ok = window.confirm(question); } catch (e) { ok = false; }
+      return ok;
+    }
+    var LOAD_QUESTION = 'Caricare la pianta? Quella attuale verrà sostituita e le modifiche non salvate andranno perse.';
+    var LOAD_CANCELLED = 'Caricamento annullato: la pianta attuale non è cambiata.';
+
     function apply(layout) {
       EC.state.layout = layout;
       clearSelection(); // after the swap, so the tool panels re-sync on the new layout
@@ -198,12 +220,16 @@
         else say('Download non riuscito.', true);
         return ok;
       },
-      load: function () {
+      load: function (skipConfirm) {
         var st = storage();
         if (!hasSaved(st, EC.STORAGE_KEY)) return files.loadFromFile();
         var res = EC.loadLocal(st);
         if (!res.ok) {
           say(loadErrorText(res.error), true);
+          return false;
+        }
+        if (!confirmed(LOAD_QUESTION, skipConfirm)) {
+          say(LOAD_CANCELLED);
           return false;
         }
         apply(res.layout);
@@ -216,10 +242,14 @@
         input.click();
         return true;
       },
-      loadText: function (text) {
+      loadText: function (text, skipConfirm) {
         var res = EC.parseLayout(text);
         if (!res.ok) {
           say(loadErrorText(res.error), true);
+          return false;
+        }
+        if (!confirmed(LOAD_QUESTION, skipConfirm)) {
+          say(LOAD_CANCELLED);
           return false;
         }
         apply(res.layout);
@@ -227,11 +257,7 @@
         return true;
       },
       reset: function (skipConfirm) {
-        if (skipConfirm !== true) {
-          var ok = false;
-          try { ok = window.confirm('Ripristinare la pianta iniziale? Le modifiche non salvate andranno perse.'); } catch (e) { ok = false; }
-          if (!ok) return false;
-        }
+        if (!confirmed('Ripristinare la pianta iniziale? Le modifiche non salvate andranno perse.', skipConfirm)) return false;
         apply(EC.initialLayout());
         say('Pianta iniziale ripristinata.');
         return true;

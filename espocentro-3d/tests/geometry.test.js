@@ -88,6 +88,35 @@ test('boardDistances picks the nearest wall and the nearest hall edge', () => {
   assert.ok(near(d.hallEdge, 1.5));
 });
 
+test('boardDistances measures from the footprint: a 0.6 x 0.3 board flush against a wall reads 0', () => {
+  // Board centre 0.3 m from the wall x = 3, its 0.6 m width along X: edge touches the wall.
+  const board = { id: 'b1', x: 2.7, z: 10, rot: 0, w: 0.6, d: 0.3 };
+  const d = G.boardDistances(board, [wall('w', 's1', 3, 5, 3, 15)], HALL);
+  assert.ok(near(d.wall, 0), 'wall ' + d.wall);
+  assert.equal(d.nearestWallId, 'w');
+});
+
+test('boardDistances: wall gap measured from the nearest footprint edge, rotation honoured', () => {
+  const walls = [wall('w', 's1', 3, 5, 3, 15)];
+  const b = { id: 'b1', x: 1.5, z: 10, rot: 0, w: 0.6, d: 0.3 };
+  assert.ok(near(G.boardDistances(b, walls, HALL).wall, 1.2, 1e-9)); // 3 - (1.5 + 0.3)
+  const r = Object.assign({}, b, { rot: Math.PI / 2 }); // width now along Z
+  assert.ok(near(G.boardDistances(r, walls, HALL).wall, 1.35, 1e-9)); // 3 - (1.5 + 0.15)
+});
+
+test('boardDistances: a wall overlapping or inside the footprint reads 0', () => {
+  const b = { id: 'b1', x: 10, z: 10, rot: 0, w: 2, d: 2 };
+  assert.equal(G.boardDistances(b, [wall('x', 's1', 9, 8, 9, 12)], HALL).wall, 0); // crosses
+  assert.equal(G.boardDistances(b, [wall('i', 's1', 9.8, 10, 10.2, 10)], HALL).wall, 0); // inside
+});
+
+test('boardDistances: hallEdge is the footprint gap to the nearest hall edge (0 when touching)', () => {
+  const b = { id: 'b1', x: 35, z: 2.15, rot: 0, w: 0.6, d: 0.3 };
+  assert.ok(near(G.boardDistances(b, [], HALL).hallEdge, 2, 1e-9));
+  const turned = { id: 'b2', x: 0.15, z: 10, rot: Math.PI / 2, w: 0.6, d: 0.3 };
+  assert.ok(near(G.boardDistances(turned, [], HALL).hallEdge, 0, 1e-9));
+});
+
 // ---- clearanceWarnings ---------------------------------------------------
 
 const EXITS = CONFIG.exits;
@@ -109,10 +138,32 @@ test('clearanceWarnings: a wall lying along the opening on the hall wall blocks 
   assert.equal(ws.filter((w) => w.kind === 'exit').length, 1);
 });
 
-test('clearanceWarnings: a wall beside but not crossing the opening is not an exit warning', () => {
-  const walls = [wall('w1', 's1', 6, 0, 6, 3), wall('w2', 's1', 3, 0.5, 5, 0.5)];
+test('clearanceWarnings: a wall farther than minGap from the opening is not an exit warning', () => {
+  // Was "beside but not crossing" (walls 0.5 m away): since the final review
+  // a wall closer than minGap to the opening blocks it, so these sit >= 1.2 m away.
+  const walls = [wall('w1', 's1', 6.8, 0, 6.8, 3), wall('w2', 's1', 3, 1.5, 5, 1.5)];
   const ws = G.clearanceWarnings(walls, EXITS, 1.2);
   assert.equal(ws.filter((w) => w.kind === 'exit').length, 0);
+});
+
+test('clearanceWarnings: a wall parallel to exit-left-1 at z=0.3 blocks it (no crossing needed)', () => {
+  const walls = [wall('w1', 's1', 2.5, 0.3, 5.5, 0.3)];
+  assert.deepEqual(G.clearanceWarnings(walls, EXITS, 1.2), [{ kind: 'exit', x: 4, z: 0, value: 3 }]);
+});
+
+test('clearanceWarnings: the same parallel wall at z=1.5 does not block the exit', () => {
+  const walls = [wall('w1', 's1', 2.5, 1.5, 5.5, 1.5)];
+  assert.deepEqual(G.clearanceWarnings(walls, EXITS, 1.2), []);
+});
+
+test('clearanceWarnings: a wall crossing the opening is still blocked with the {kind, x, z, value} shape', () => {
+  const walls = [wall('w1', 's1', 4, -1, 4, 3)];
+  assert.deepEqual(G.clearanceWarnings(walls, EXITS, 1.2), [{ kind: 'exit', x: 4, z: 0, value: 3 }]);
+});
+
+test('clearanceWarnings: the exit distance uses minGap (0.3 m wall blocks at 1.2, not at 0.2)', () => {
+  const walls = [wall('w1', 's1', 2.5, 0.3, 5.5, 0.3)];
+  assert.equal(G.clearanceWarnings(walls, EXITS, 0.2).length, 0);
 });
 
 test('clearanceWarnings: parallel walls of different stands 1.0 m apart -> one gap warning, value 1.0', () => {

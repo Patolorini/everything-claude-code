@@ -567,6 +567,22 @@ async function checkBoards(page) {
   s = await info();
   if (!s.boardsActive || s.wallsActive) problems.push('could not switch back to "Quadretti"');
 
+  // Snap: mirrored in the boards panel, both checkboxes follow EC.state.snapOn.
+  const snapState = () => page.evaluate(() => {
+    const b = document.getElementById('board-snap-toggle');
+    return { board: b ? b.checked : null, walls: document.getElementById('snap-toggle').checked, on: window.EC.state.snapOn };
+  });
+  if (!(await page.isVisible('#board-snap-toggle'))) problems.push('no visible Snap checkbox in the boards panel');
+  else {
+    await page.click('#board-snap-toggle'); // off
+    let sn = await snapState();
+    if (sn.board !== false || sn.walls !== false || sn.on !== false) problems.push('board Snap off not mirrored: ' + JSON.stringify(sn));
+    // The walls checkbox (hidden while Quadretti is on) drives the boards one too.
+    await page.evaluate(() => { const el = document.getElementById('snap-toggle'); el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); });
+    sn = await snapState();
+    if (sn.board !== true || sn.walls !== true || sn.on !== true) problems.push('walls Snap on not mirrored in the boards panel: ' + JSON.stringify(sn));
+  }
+
   // Main boards: locked until "Sblocca quadri principali" is ticked.
   await page.check('#unlock-main');
   if ((await page.evaluate(() => window.EC.editor.moveBoard('main-1', 10, 10))) !== true) problems.push('unlocked main board refused moveBoard');
@@ -580,8 +596,12 @@ async function checkBoards(page) {
   const firstId = s.selection && s.selection.type === 'board' ? s.selection.id : null;
   const first = firstId && (await board(firstId));
   if (!first || first.standId !== 's1' || s.count !== 3) problems.push('"Aggiungi quadretto" without a selection did not add a board to s1: ' + JSON.stringify(s.selection));
+  const fallbackMsg = await page.evaluate(() => document.getElementById('board-status').textContent);
+  if (fallbackMsg !== 'Nessuno stand selezionato: aggiunto a s1') problems.push('no status for the s1 fallback of "Aggiungi quadretto": ' + JSON.stringify(fallbackMsg));
   // With a s1 board selected, two more go to the same stand; the list shows them.
   await page.click('#add-board');
+  const stdMsg = await page.evaluate(() => document.getElementById('board-status').textContent);
+  if (stdMsg !== '') problems.push('fallback status lingers after adding to a selected stand: ' + JSON.stringify(stdMsg));
   await page.click('#add-board');
   s = await info();
   const s1Boards = await page.evaluate(() => window.EC.state.layout.boards.filter((b) => b.standId === 's1').map((b) => b.id));
@@ -593,14 +613,39 @@ async function checkBoards(page) {
   s = await info();
   if (JSON.stringify(s.list) !== JSON.stringify([s3Id])) problems.push('board list for s3 is ' + JSON.stringify(s.list));
 
-  // Label: 2 m from the hall edge reads "2.00 m".
-  await page.evaluate((id) => { window.EC.editor.moveBoard(id, 35, 2); window.EC.editor.selectBoard(id); }, firstId);
+  // Label: distances from the board's footprint (edge). Centre z = 2.15 with
+  // depth 0.3 (snap off for the placement) puts the near edge 2 m from the
+  // hall edge: "Bordo: 2,00 m", computed from the footprint (z - d/2).
+  await page.evaluate((id) => {
+    const EC = window.EC;
+    EC.state.snapOn = false;
+    EC.editor.moveBoard(id, 35, 2.15);
+    EC.state.snapOn = true;
+    EC.editor.selectBoard(id);
+  }, firstId);
   s = await info();
+  const lb = await board(firstId);
+  const expectEdge = (lb.z - lb.d / 2).toFixed(2).replace('.', ',');
+  if (expectEdge !== '2,00') problems.push('test setup: board footprint edge not 2 m from the hall edge: ' + JSON.stringify(lb));
   if (!s.labelVisible) problems.push('distance label not visible for the selected board');
-  const m = /^Parete: (\d+\.\d\d) m · Bordo: (\d+\.\d\d) m$/.exec(s.labelText || '');
-  if (!m) problems.push('label text does not match "Parete: X.XX m · Bordo: Y.YY m": ' + JSON.stringify(s.labelText));
-  else if (m[2] + ' m' !== '2.00 m') problems.push('hall-edge part of the label is ' + m[2] + ' m, expected 2.00 m');
-  const anchor = await screenOf(35, 2, 0);
+  const m = /^Parete: (\d+,\d\d) m · Bordo: (\d+,\d\d) m$/.exec(s.labelText || '');
+  if (!m) problems.push('label text does not match "Parete: X,XX m · Bordo: Y,YY m": ' + JSON.stringify(s.labelText));
+  else if (m[2] !== expectEdge) problems.push('hall-edge part of the label is ' + m[2] + ' m, expected ' + expectEdge + ' m (footprint)');
+  // Flush against a stand wall the wall gap reads 0,00 (footprint, not centre).
+  const flush = await page.evaluate((id) => {
+    const EC = window.EC;
+    const w = EC.state.layout.walls.find((x) => x.id === 's5-w4'); // x = 33 (left wall of s5)
+    EC.editor.moveBoard(id, w.x1 - 0.3, 9.8);
+    return EC.editor.boardLabelText();
+  }, firstId);
+  if (!/^Parete: 0,00 m · /.test(flush || '')) problems.push('board flush against a wall does not read "Parete: 0,00 m": ' + JSON.stringify(flush));
+  await page.evaluate((id) => {
+    const EC = window.EC;
+    EC.state.snapOn = false;
+    EC.editor.moveBoard(id, 35, 2.15);
+    EC.state.snapOn = true;
+  }, firstId);
+  const anchor = await screenOf(35, 2.15, 0);
   if (!s.labelRect || Math.abs(s.labelRect.x - anchor.x) > 4 || s.labelRect.y > anchor.y + 1 || s.labelRect.y < anchor.y - 80) problems.push('label not placed just above the board: ' + JSON.stringify([s.labelRect, anchor]));
   console.log('board label: ' + s.labelText);
 
@@ -648,7 +693,7 @@ async function checkBoards(page) {
   const moved = await board(firstId);
   const ex = 80 / s.pxPerM;
   const ez = 40 / s.pxPerM;
-  if (!mid.labelVisible || !/Bordo: \d+\.\d\d m$/.test(mid.labelText || '')) problems.push('label not shown while dragging a board: ' + JSON.stringify(mid.labelText));
+  if (!mid.labelVisible || !/Bordo: \d+,\d\d m$/.test(mid.labelText || '')) problems.push('label not shown while dragging a board: ' + JSON.stringify(mid.labelText));
   if (!(Math.abs(moved.x - target.x - ex) <= 0.15 && Math.abs(moved.z - target.z - ez) <= 0.15)) problems.push('board drag moved by ' + JSON.stringify([moved.x - target.x, moved.z - target.z]) + ', expected about ' + JSON.stringify([ex, ez]));
   if (Math.abs(s.centre.x - centre0.x) > 1e-9 || Math.abs(s.centre.z - centre0.z) > 1e-9) problems.push('top view panned while dragging a board');
   if (!s.selection || s.selection.type !== 'board' || s.selection.id !== firstId) problems.push('dragged board not selected: ' + JSON.stringify(s.selection));
@@ -677,6 +722,30 @@ async function checkBoards(page) {
   s = await info();
   if (s.count !== nBefore - 1 || (await board(firstId))) problems.push('Delete did not remove the selected board');
   if (s.selection !== null || s.labelVisible) problems.push('selection/label not cleared after deleting the board');
+
+  // A board dragged into another stand joins it: standId, list and stand name follow.
+  await page.click('#toolbar [data-mode="top"]'); // fitted view
+  const hopId = await page.evaluate(() => { const id = window.EC.editor.addBoard('s1', 7.7, 9.8); window.EC.editor.selectBoard(id); return id; });
+  const hop0 = await board(hopId);
+  const from = await screenOf(hop0.x, hop0.z, hop0.h);
+  const to = await screenOf(14.5, 9.8, hop0.h); // centre of s2 (x 12.6..16.5)
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 5 });
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+  const hopMid = await board(hopId);
+  await page.mouse.up();
+  const hop = await board(hopId);
+  s = await info();
+  const standLabel = await page.evaluate(() => document.getElementById('board-stand').textContent);
+  if (!hop || Math.abs(hop.x - 14.5) > 0.3 || Math.abs(hop.z - 9.8) > 0.3) problems.push('test setup: board not dragged to the s2 centre: ' + JSON.stringify(hop));
+  if (!hopMid || hopMid.standId !== 's1') problems.push('board changed stand before the drop: ' + JSON.stringify(hopMid));
+  if (!hop || hop.standId !== 's2') problems.push('board dropped inside s2 still belongs to ' + (hop && hop.standId));
+  if (JSON.stringify(s.list) !== JSON.stringify([hopId])) problems.push('board list after the drop into s2: ' + JSON.stringify(s.list));
+  if (standLabel !== 'Stand s2') problems.push('selected stand after the drop: ' + JSON.stringify(standLabel));
+  const savedStand = await page.evaluate((id) => window.EC.parseLayout(window.EC.serialize(window.EC.state.layout)).layout.boards.find((b) => b.id === id).standId, hopId);
+  if (savedStand !== 's2') problems.push('saved JSON keeps the old stand: ' + savedStand);
+  console.log('board drop: ' + hopId + ' s1 -> ' + (hop && hop.standId));
 
   // Leak check with several boards, in the fitted top view (everything drawn).
   await page.click('#toolbar [data-mode="top"]');
@@ -758,6 +827,17 @@ const uiState = (page) => page.evaluate(() => {
   };
 });
 
+// Runs fn while answering every dialog (accept or dismiss); returns the
+// dialogs seen as 'type: message'. The handler is removed afterwards, so a
+// dialog that never fires cannot leak into a later step.
+async function withDialog(page, accept, fn) {
+  const seen = [];
+  const handler = (d) => { seen.push(d.type() + ': ' + d.message()); (accept ? d.accept() : d.dismiss()).catch(() => {}); };
+  page.on('dialog', handler);
+  try { await fn(); } finally { page.off('dialog', handler); }
+  return seen;
+}
+
 async function checkWarningsAndFiles(page) {
   const problems = [];
   const have = await page.evaluate(() => ({
@@ -794,8 +874,17 @@ async function checkWarningsAndFiles(page) {
   let list = await page.evaluate(() => window.EC.clearanceWarnings(window.EC.state.layout.walls, window.EC.CONFIG.exits, window.EC.CONFIG.minGap));
   if (list.filter((x) => x.kind === 'exit').length !== 1 || list.length !== 1) problems.push('expected exactly one exit warning: ' + JSON.stringify(list));
   s = await uiState(page);
-  if (s.warnings.length !== 1 || s.warnings[0] !== 'Uscita bloccata: exit-left-1') problems.push('panel after blocking exit-left-1: ' + JSON.stringify(s.warnings));
+  if (s.warnings.length !== 1 || s.warnings[0] !== 'Uscita bloccata: uscita sinistra in alto') problems.push('panel after blocking exit-left-1: ' + JSON.stringify(s.warnings));
   if (s.markers < 1) problems.push('no warning marker drawn for the blocked exit');
+  const exitTitle = await page.evaluate(() => document.querySelector('#warnings-list li').title);
+  if (exitTitle !== 'exit-left-1') problems.push('exit warning title attribute: ' + JSON.stringify(exitTitle));
+  // A wall in front of an exit (parallel, 0.3 m inside) blocks it too.
+  const front = await page.evaluate(() => {
+    const EC = window.EC;
+    const walls = [{ id: 'f', standId: 'f', x1: 2.5, z1: 0.3, x2: 5.5, z2: 0.3 }];
+    return EC.displayWarnings(walls, EC.CONFIG.exits, EC.CONFIG.minGap).map((x) => EC.warningText(x, EC.CONFIG.minGap));
+  });
+  if (JSON.stringify(front) !== JSON.stringify(['Uscita bloccata: uscita sinistra in alto'])) problems.push('wall in front of exit-left-1 not reported: ' + JSON.stringify(front));
   if (s.overlayInStands) problems.push('warnings overlay lives inside root.stands');
 
   // Narrow passage: s2-w4 (x = 12.6) moved 2.5 m towards s1 (x = 9.7) -> 0.40 m.
@@ -866,13 +955,25 @@ async function checkWarningsAndFiles(page) {
     { id: 'b1', standId: 'b', x1: 6.5, z1: 0.5, x2: 6.5, z2: 3 }, { id: 'b2', standId: 'b', x1: 6.5, z1: 3, x2: 9, z2: 3 }
   ], boards: [] });
   await page.evaluate(() => window.EC.editor.selectBoard(window.EC.state.layout.boards[0].id));
-  await page.setInputFiles('#load-file', { name: 'ok.json', mimeType: 'application/json', buffer: Buffer.from(four) });
-  await page.waitForFunction(() => window.EC.state.layout.walls.length === 4, null, { timeout: 5000 }).catch(() => {});
+  // Carica asks before replacing the current work: cancelling changes nothing.
+  await mark();
+  let asked = await withDialog(page, false, async () => {
+    await page.setInputFiles('#load-file', { name: 'ok.json', mimeType: 'application/json', buffer: Buffer.from(four) });
+    await page.waitForFunction(() => /annullat/i.test(document.getElementById('status').textContent), null, { timeout: 3000 }).catch(() => {});
+  });
+  s = await uiState(page);
+  if (asked.length !== 1 || !/^confirm: /.test(asked[0])) problems.push('loading a file did not ask for confirmation once: ' + JSON.stringify(asked));
+  if (!s.same || s.walls === 4) problems.push('cancelled file load changed the layout');
+  if (s.statusError || !/annullat/i.test(s.status)) problems.push('cancelled file load: status ' + JSON.stringify(s.status));
+  await withDialog(page, true, async () => {
+    await page.setInputFiles('#load-file', { name: 'ok.json', mimeType: 'application/json', buffer: Buffer.from(four) });
+    await page.waitForFunction(() => window.EC.state.layout.walls.length === 4, null, { timeout: 5000 }).catch(() => {});
+  });
   s = await uiState(page);
   if (s.walls !== 4 || s.meshes !== 4 || s.boards !== 0) problems.push('good file not applied: ' + JSON.stringify(s));
   if (s.selection !== null) problems.push('selection not cleared after a load');
   if (s.statusError || !/caricata/i.test(s.status)) problems.push('good file: status ' + JSON.stringify(s.status));
-  if (JSON.stringify(s.warnings) !== JSON.stringify(['Uscita bloccata: exit-left-1', 'Passaggio < 1,2 m: 0,50 m tra a e b'])) problems.push('warnings not refreshed after a load: ' + JSON.stringify(s.warnings));
+  if (JSON.stringify(s.warnings) !== JSON.stringify(['Uscita bloccata: uscita sinistra in alto', 'Passaggio < 1,2 m: 0,50 m tra a e b'])) problems.push('warnings not refreshed after a load: ' + JSON.stringify(s.warnings));
 
   // ---- Salva / Carica ----
   await page.click('#save-layout');
@@ -880,10 +981,23 @@ async function checkWarningsAndFiles(page) {
   const stored = await page.evaluate(() => localStorage.getItem(window.EC.STORAGE_KEY));
   if (!stored || JSON.parse(stored).walls.length !== 4) problems.push('Salva did not store the layout');
   if (s.statusError || !/salvata/i.test(s.status)) problems.push('Salva status: ' + JSON.stringify(s.status));
+  // The next edit clears the message, so "salvata" never lingers after later changes.
+  await page.evaluate(() => window.EC.editor.moveWall('b2', 0, 0.5));
+  s = await uiState(page);
+  if (s.status !== '' || s.statusError) problems.push('status not cleared by the next edit after Salva: ' + JSON.stringify(s.status));
   await fresh();
-  await page.click('#load-layout');
+  await mark();
+  asked = await withDialog(page, false, () => page.click('#load-layout'));
+  s = await uiState(page);
+  if (asked.length !== 1 || !/^confirm: /.test(asked[0])) problems.push('Carica did not ask for confirmation once before replacing the layout: ' + JSON.stringify(asked));
+  if (!s.same || s.walls !== 36) problems.push('Carica changed the layout although the confirm was dismissed');
+  if (s.statusError || !/annullat/i.test(s.status)) problems.push('cancelled Carica: status ' + JSON.stringify(s.status));
+  await withDialog(page, true, () => page.click('#load-layout'));
   s = await uiState(page);
   if (s.walls !== 4 || s.meshes !== 4) problems.push('Carica did not restore the saved layout: ' + s.walls);
+  if (s.statusError || !/caricata/i.test(s.status)) problems.push('Carica status: ' + JSON.stringify(s.status));
+  await fresh();
+  if ((await page.evaluate(() => window.EC.files.load(true))) !== true || (await uiState(page)).walls !== 4) problems.push('EC.files.load(true) did not bypass the confirm');
   // A corrupt saved slot: error, layout untouched, no file picker needed.
   await page.evaluate(() => localStorage.setItem(window.EC.STORAGE_KEY, '{"version":1,"walls":"nope","boards":[]}'));
   await mark();
@@ -1037,7 +1151,7 @@ async function finalScreenshots(page) {
   });
   await page.click('#toolbar [data-mode="top"]'); // fitted view
   const lines = await page.evaluate(() => Array.from(document.querySelectorAll('#warnings-list li')).map((li) => li.textContent));
-  if (JSON.stringify(lines) !== JSON.stringify(['Uscita bloccata: exit-left-1', 'Passaggio < 1,2 m: 0,40 m tra s8 e s9'])) fail('final screenshot warnings: ' + JSON.stringify(lines));
+  if (JSON.stringify(lines) !== JSON.stringify(['Uscita bloccata: uscita sinistra in alto', 'Passaggio < 1,2 m: 0,40 m tra s8 e s9'])) fail('final screenshot warnings: ' + JSON.stringify(lines));
   await page.screenshot({ path: finalTopPath });
   console.log('final top view (warnings): ' + finalTopPath);
   await page.evaluate(() => {
@@ -1075,6 +1189,9 @@ async function main() {
 
     await page.goto(pathToFileURL(indexPath).href);
     await page.waitForFunction(() => window.EC && window.EC.ready === true, null, { timeout: 15000 });
+    // The on-page title says the measurements are provisional (spec anti-goal).
+    const title = await page.evaluate(() => document.getElementById('title').textContent);
+    if (title !== 'Espocentro - Padiglione A (70 × 19,5 m, misure provvisorie)') fail('on-page title: ' + JSON.stringify(title));
     // Run the scene checks in top view: the fitted overhead camera sees every
     // stand panel, rod and lantern, so the rebuild GPU-leak check counts them
     // all. EC.api.camera stays the walk camera in any mode.

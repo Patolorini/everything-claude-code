@@ -8,8 +8,14 @@
  *   'gap'  two walls of DIFFERENT stands closer than minGap (segment-to-segment);
  *          (x, z) is the midpoint of the two closest points, value the distance
  *          rounded to 2 decimals. Reported once per wall pair.
- *   'exit' a wall segment intersects an exit opening (exit.x +/- width/2 at
- *          z = exit.z); (x, z) is the exit centre, value the opening width.
+ *   'exit' a wall segment comes closer than minGap to an exit opening
+ *          (exit.x +/- width/2 at z = exit.z), crossing it or standing in
+ *          front of it; (x, z) is the exit centre, value the opening width.
+ * - boardDistances(board, walls, hall) -> {wall, hallEdge, nearestWallId}:
+ *   gaps measured from the board FOOTPRINT (w x d turned by rot), not its
+ *   centre: wall = smallest footprint-to-wall-segment distance (0 when a wall
+ *   touches, crosses or lies inside the footprint; Infinity with no walls),
+ *   hallEdge = smallest corner-to-hall-edge distance (0 when touching).
  * - Rod = {fromStandId, toStandId, x1, z1, x2, z2}: links consecutive stands
  *   (stands = walls grouped by standId, ordered by the min X of their wall
  *   endpoints) through their nearest pair of wall endpoints.
@@ -109,20 +115,48 @@
     return [{ x: w.x1, z: w.z1 }, { x: w.x2, z: w.z2 }];
   }
 
+  // Corners of the board footprint (w along X, d along Z at rot 0; turned by
+  // rot about +Y like the mesh). Missing w / d count as 0 (a point).
+  function footprint(board) {
+    var hw = (board.w || 0) / 2;
+    var hd = (board.d || 0) / 2;
+    var c = Math.cos(board.rot || 0);
+    var s = Math.sin(board.rot || 0);
+    return [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(function (l) {
+      return { x: board.x + l[0] * c + l[1] * s, z: board.z - l[0] * s + l[1] * c };
+    });
+  }
+
+  // True when p lies inside (or on) the footprint of board.
+  function inFootprint(p, board) {
+    var dx = p.x - board.x;
+    var dz = p.z - board.z;
+    var c = Math.cos(board.rot || 0);
+    var s = Math.sin(board.rot || 0);
+    return Math.abs(dx * c - dz * s) <= (board.w || 0) / 2 + EPS &&
+      Math.abs(dx * s + dz * c) <= (board.d || 0) / 2 + EPS;
+  }
+
   function boardDistances(board, walls, hall) {
-    var p = { x: board.x, z: board.z };
+    var corners = footprint(board);
     var best = Infinity;
     var bestId = null;
     (walls || []).forEach(function (w) {
       var e = ends(w);
-      var dist = distPointToSegment(p, e[0], e[1]);
+      var dist = inFootprint(e[0], board) || inFootprint(e[1], board) ? 0 : Infinity;
+      for (var k = 0; k < 4 && dist > 0; k++) {
+        dist = Math.min(dist, segmentClosest(corners[k], corners[(k + 1) % 4], e[0], e[1]).dist);
+      }
       if (dist < best) {
         best = dist;
         bestId = w.id;
       }
     });
-    var hallEdge = Math.min(p.x, hall.length - p.x, p.z, hall.width - p.z);
-    return { wall: best, hallEdge: hallEdge, nearestWallId: bestId };
+    var hallEdge = Infinity;
+    corners.forEach(function (p) {
+      hallEdge = Math.min(hallEdge, p.x, hall.length - p.x, p.z, hall.width - p.z);
+    });
+    return { wall: best, hallEdge: Math.max(0, hallEdge), nearestWallId: bestId };
   }
 
   function round2(v) {
@@ -136,9 +170,11 @@
     (exits || []).forEach(function (ex) {
       var oa = { x: ex.x - ex.width / 2, z: ex.z };
       var ob = { x: ex.x + ex.width / 2, z: ex.z };
+      // Blocked when a wall comes closer than minGap to the opening segment
+      // (crossing it, lying on it, or standing just in front of it).
       var blocked = walls.some(function (w) {
         var e = ends(w);
-        return segmentIntersection(e[0], e[1], oa, ob) !== null;
+        return segmentClosest(e[0], e[1], oa, ob).dist < gap - EPS;
       });
       if (blocked) out.push({ kind: 'exit', x: ex.x, z: ex.z, value: ex.width });
     });

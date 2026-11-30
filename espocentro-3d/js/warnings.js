@@ -6,21 +6,24 @@
  *     decimals the value is rounded to 2 decimals and trailing zeros dropped;
  *     with decimals it is padded (formatMetres(0.5, 2) -> '0,50').
  *   displayWarnings(walls, exits, minGap) -> DisplayWarning[]:
- *     {kind:'exit', exitId, x, z, value}   one per blocked exit, CONFIG order;
+ *     {kind:'exit', exitId, label, x, z, value}   one per blocked exit (a wall
+ *       closer than minGap to the opening), CONFIG order; label is exit.label
+ *       (the id when missing);
  *     {kind:'gap', standIds:[a, b], x, z, value}  one per stand PAIR closer
  *       than minGap: clearanceWarnings reports one per wall pair, so it is run
  *       once per pair of stands (walls grouped by wall.standId) and the
  *       smallest value is kept, with its marker position. standIds are
  *       sorted; gaps are sorted by value, then by standIds.
  *     Built on geometry.clearanceWarnings; inputs are never mutated.
- *   warningText(w, minGap) -> 'Uscita bloccata: <exitId>' |
+ *   warningText(w, minGap) -> 'Uscita bloccata: uscita sinistra in alto' |
  *     'Passaggio < 1,2 m: 0,85 m tra s3 e s4'.
  *
  * Browser part, EC.initWarnings() (once only; after EC.createScene):
  *   EC.refreshWarnings(): recomputes displayWarnings(EC.state.layout.walls,
  *   CONFIG.exits, CONFIG.minGap), replaces the red markers in the scene group
  *   'warningsOverlay' (outside root.stands; old geometries/materials are
- *   disposed) and the lines of #warnings-list (textContent only; "Nessun
+ *   disposed) and the lines of #warnings-list (textContent only, exit id
+ *   in the title attribute; "Nessun
  *   avviso" when empty), renders once, then calls EC.onLayoutChanged() when
  *   defined (files.js: debounced autosave). Editors call it after every edit.
  *   Markers: a red disc on the floor (read from above) and a red beacon above
@@ -50,8 +53,8 @@
     walls = walls || [];
     var out = [];
     (exits || []).forEach(function (ex) {
-      clearance(walls, [ex], 0).forEach(function (w) {
-        if (w.kind === 'exit') out.push({ kind: 'exit', exitId: ex.id, x: w.x, z: w.z, value: w.value });
+      clearance(walls, [ex], minGap).forEach(function (w) {
+        if (w.kind === 'exit') out.push({ kind: 'exit', exitId: ex.id, label: ex.label || ex.id, x: w.x, z: w.z, value: w.value });
       });
     });
 
@@ -82,7 +85,7 @@
   }
 
   function warningText(w, minGap) {
-    if (w.kind === 'exit') return 'Uscita bloccata: ' + w.exitId;
+    if (w.kind === 'exit') return 'Uscita bloccata: ' + (w.label || w.exitId);
     return 'Passaggio < ' + formatMetres(minGap) + ' m: ' + formatMetres(w.value, 2) + ' m tra ' +
       w.standIds[0] + ' e ' + w.standIds[1];
   }
@@ -164,6 +167,7 @@
         warnings.forEach(function (w) {
           var li = document.createElement('li');
           li.textContent = warningText(w, C.minGap);
+          if (w.kind === 'exit') li.title = w.exitId;
           list.appendChild(li);
         });
       }

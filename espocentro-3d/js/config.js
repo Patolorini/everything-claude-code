@@ -6,7 +6,8 @@
  *   0..hall.width (19.5). Y is up. Plan-left long side is z = 0, plan-top is x = 0.
  * - exit.x / exit.z is the CENTRE of the opening on the hall wall; the opening
  *   spans x +/- width/2. exit.side is 'left' for the z = 0 wall and 'right'
- *   for the z = 19.5 wall.
+ *   for the z = 19.5 wall. exit.label is the Italian name shown in the
+ *   warnings, by position in the plan (x = 4 is the plan-top one).
  * - wc.x / wc.z and bar.x / bar.z are centre points; w (along X) and d (along
  *   Z) are their footprint sizes, read by scene.js (blocks) and walk.js
  *   (collision).
@@ -25,15 +26,16 @@
 
   var BOARD_SIZE = { w: 0.6, d: 0.3, h: 1.2 };
 
+  // PROVVISORIO: stime dalla pianta e da portali eventi, da verificare sul posto
   var CONFIG = {
     hall: { length: 70, width: 19.5, height: 6.5 },
     wallHeight: 2.5,
     snap: 0.1,
     minGap: 1.2,
     exits: [
-      { id: 'exit-left-1', x: 4, z: 0, width: 3, side: 'left' },
-      { id: 'exit-left-2', x: 66, z: 0, width: 3, side: 'left' },
-      { id: 'exit-bar', x: 57, z: 19.5, width: 3, side: 'right' }
+      { id: 'exit-left-1', label: 'uscita sinistra in alto', x: 4, z: 0, width: 3, side: 'left' },
+      { id: 'exit-left-2', label: 'uscita sinistra in basso', x: 66, z: 0, width: 3, side: 'left' },
+      { id: 'exit-bar', label: 'uscita destra vicino al bar', x: 57, z: 19.5, width: 3, side: 'right' }
     ],
     wcs: [
       { id: 'wc-1', x: 2, z: 18.5, w: 3, d: 2 },

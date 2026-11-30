@@ -181,3 +181,12 @@ test('browser branch: merges into an existing window.EC without clobbering, and 
   assert.equal(ctx.window.EC.CONFIG.hall.length, 70);
   assert.equal(typeof ctx.window.EC.initialLayout, 'function');
 });
+
+test('every exit has an Italian label describing its position in the plan', () => {
+  const labels = Object.fromEntries(CONFIG.exits.map((e) => [e.id, e.label]));
+  assert.deepEqual(labels, {
+    'exit-left-1': 'uscita sinistra in alto',
+    'exit-left-2': 'uscita sinistra in basso',
+    'exit-bar': 'uscita destra vicino al bar'
+  });
+});

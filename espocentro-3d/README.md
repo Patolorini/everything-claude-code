@@ -1,7 +1,8 @@
 # Espocentro - Padiglione A in 3D
 
 Modello 3D percorribile del Padiglione A (70 x 19,5 m, altezza 6,5 m) con gli
-stand, le pareti modificabili e i quadretti elettrici.
+stand, le pareti modificabili e i quadretti elettrici. Le misure sono
+provvisorie (vedi sotto) e il titolo nella pagina lo ricorda.
 
 ## Come aprirlo
 
@@ -17,6 +18,7 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
 - si parte dall'uscita in basso a sinistra della pianta, ad altezza occhi (1,7 m)
 
 **Dall'alto**
+- in alto sullo schermo c'è il lato lungo sinistro della pianta (z = 0)
 - trascina per spostare la vista, rotella (o due dita) per lo zoom
 - un secondo clic su "Dall'alto" riporta la vista intera
 
@@ -24,20 +26,29 @@ Three.js è incluso nella cartella `vendor/`. Va bene un browser recente
 - clic su una parete per selezionarla, trascinala per spostarla
 - le maniglie gialle alle estremità la allungano, quella blu la ruota
 - R ruota di 15 gradi, Canc la elimina, "Aggiungi parete" ne crea una da 3 m
+- senza una parete selezionata "Aggiungi parete" inizia un nuovo stand: per
+  allungare uno stand esistente selezionare prima una sua parete
 - "Snap" aggancia le misure a 0,1 m (e le rotazioni a 15 gradi)
 
 **Quadretti** (nella vista dall'alto)
-- "Aggiungi quadretto" lo aggiunge allo stand selezionato
+- "Aggiungi quadretto" lo aggiunge allo stand selezionato (senza stand
+  selezionato lo aggiunge a s1 e lo dice)
 - trascina per spostarlo, R lo ruota di 90 gradi, Canc lo elimina
+- un quadretto lasciato dentro un altro stand passa a quello stand (elenco e
+  file salvato compresi); i quadri principali non appartengono a nessuno stand
+- "Snap" (anche qui, uguale a quello di Pareti) aggancia la posizione a 0,1 m
 - L / P / H cambiano larghezza, profondità e altezza (in metri)
-- l'etichetta indica la distanza dalla parete più vicina e dal bordo del padiglione
+- l'etichetta indica la distanza dal bordo del quadretto (il suo ingombro, non
+  il centro) alla parete più vicina e al bordo del padiglione: 0,00 m quando
+  lo tocca, per esempio "Parete: 4,70 m · Bordo: 2,00 m"
 - i due quadri principali (blu) sono bloccati: "Sblocca quadri principali" per spostarli
 
 ## Avvisi
 
 Il riquadro "Avvisi" e i segnali rossi nella scena (disco sul pavimento e
 cono sopra le pareti, visibili sia dall'alto sia camminando) indicano:
-- **Uscita bloccata**: una parete attraversa un'uscita;
+- **Uscita bloccata** (con il nome dell'uscita, per esempio "uscita sinistra
+  in alto"): una parete attraversa un'uscita o le sta davanti a meno di 1,2 m;
 - **Passaggio < 1,2 m**: due stand diversi sono più vicini della soglia
   (una riga per coppia di stand, con la distanza minima misurata).
 
@@ -51,6 +62,8 @@ Gli avvisi non impediscono le modifiche.
   passare ad altri.
 - **Carica**: riprende l'ultima pianta salvata con "Salva"; se non ce n'è,
   chiede un file. **Carica da file** chiede sempre un file `.json`.
+  Prima di sostituire la pianta attuale chiede conferma; annullando non
+  cambia nulla.
   Un file danneggiato o di un'altra versione viene rifiutato con un messaggio
   e la pianta attuale resta com'era.
 - **Ripristina pianta**: torna alla disposizione iniziale (chiede conferma).
