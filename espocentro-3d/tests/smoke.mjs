@@ -2,8 +2,9 @@
 //
 // Opens index.html over file://, waits for window.EC.ready === true, fails on
 // any console error or page error, checks the scene contract (EC.api, exit
-// openings of exit.width in the walls, WC and bar blocks) and saves a
-// screenshot to the scratchpad directory (SMOKE_OUT_DIR overrides it).
+// openings of exit.width in the walls, WC and bar blocks), the stand contract
+// (EC.state, 36 stand wall panels, 8 rods, lanterns per stand, leak-free
+// EC.rebuild()) and saves screenshots to SMOKE_OUT_DIR (default: os.tmpdir()).
 //
 // Run: node espocentro-3d/tests/smoke.mjs
 import { createRequire } from 'node:module';
@@ -17,10 +18,10 @@ const { chromium } = require('playwright');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const indexPath = path.resolve(here, '..', 'index.html');
-const DEFAULT_OUT = '/tmp/claude-0/-home-user-everything-claude-code/c39c0118-6b23-5704-a7e5-cb40a6cfc6e1/scratchpad';
-const outDir = process.env.SMOKE_OUT_DIR || (fs.existsSync(path.dirname(DEFAULT_OUT)) ? DEFAULT_OUT : os.tmpdir());
+const outDir = process.env.SMOKE_OUT_DIR || os.tmpdir();
 const shotPath = path.join(outDir, 'espocentro-smoke.png');
 const overviewPath = path.join(outDir, 'espocentro-smoke-overview.png');
+const standsPath = path.join(outDir, 'espocentro-smoke-stands.png');
 
 function fail(msg) {
   console.error('SMOKE FAIL: ' + msg);
@@ -100,6 +101,62 @@ async function main() {
       if (bars.length !== 1) out.problems.push('expected 1 bar block, got ' + bars.length);
       else if (Math.abs(bars[0].position.x - C.bar.x) > 1e-6 || Math.abs(bars[0].position.z - C.bar.z) > 1e-6) out.problems.push('bar block not at CONFIG.bar');
 
+      // ---- stands, rods, lanterns (Task 5) ----
+      const st = EC.state;
+      if (!st || !st.layout) { out.problems.push('EC.state.layout missing'); return out; }
+      if (st.layout.walls.length !== 36) out.problems.push('EC.state.layout.walls.length ' + st.layout.walls.length + ' != 36');
+      if (typeof st.snapOn !== 'boolean') out.problems.push('EC.state.snapOn is not a boolean');
+      if (st.selection !== null) out.problems.push('EC.state.selection is not null');
+      if (typeof EC.rebuild !== 'function') { out.problems.push('EC.rebuild is not a function'); return out; }
+
+      function countStands() {
+        const standWalls = [];
+        const rods = [];
+        const lanterns = [];
+        api.root.stands.traverse((o) => {
+          if (o.isMesh && o.userData.kind === 'standWall') standWalls.push(o);
+          if (o.userData.kind === 'lantern') lanterns.push(o);
+        });
+        api.root.rods.traverse((o) => { if (o.isMesh && o.userData.kind === 'rod') rods.push(o); });
+        return { standWalls, rods, lanterns };
+      }
+      function checkStands(tag) {
+        const c = countStands();
+        if (c.standWalls.length !== 36) out.problems.push(tag + ': expected 36 stand wall meshes, got ' + c.standWalls.length);
+        const ids = new Set(c.standWalls.map((m) => m.userData.wallId));
+        const want = new Set(st.layout.walls.map((w) => w.id));
+        if (ids.size !== c.standWalls.length || ids.size !== want.size || [...want].some((id) => !ids.has(id))) out.problems.push(tag + ': stand wall wallIds do not match layout wall ids');
+        for (const m of c.standWalls) {
+          const p = m.geometry.parameters;
+          if (!p || Math.abs(p.height - C.wallHeight) > 1e-6 || p.depth > 0.06 || p.depth < 0.04) { out.problems.push(tag + ': wall ' + m.userData.wallId + ' is not a 2.5 m x ~0.05 m panel'); break; }
+        }
+        if (c.rods.length !== 8) out.problems.push(tag + ': expected 8 rod meshes, got ' + c.rods.length);
+        for (const r of c.rods) {
+          if (Math.abs(r.position.y - 2.5) > 1e-6) { out.problems.push(tag + ': rod at y=' + r.position.y + ' != 2.5'); break; }
+        }
+        const lit = new Set(c.lanterns.map((o) => o.userData.standId));
+        for (const w of st.layout.walls) {
+          if (!lit.has(w.standId)) { out.problems.push(tag + ': stand ' + w.standId + ' has no lantern'); break; }
+        }
+        return c;
+      }
+      const first = checkStands('initial');
+      out.standWalls = first.standWalls.length;
+      out.rods = first.rods.length;
+      out.lanterns = first.lanterns.length;
+
+      // rebuild() must recreate the groups and dispose old GPU resources.
+      api.render();
+      const mem0 = { g: api.renderer.info.memory.geometries, t: api.renderer.info.memory.textures };
+      const oldWall = first.standWalls[0];
+      for (let i = 0; i < 5; i++) EC.rebuild();
+      api.render();
+      const mem1 = { g: api.renderer.info.memory.geometries, t: api.renderer.info.memory.textures };
+      if (mem1.g !== mem0.g || mem1.t !== mem0.t) out.problems.push('rebuild leaks GPU memory: ' + JSON.stringify(mem0) + ' -> ' + JSON.stringify(mem1));
+      const again = checkStands('after rebuild x5');
+      if (again.standWalls.includes(oldWall)) out.problems.push('rebuild did not recreate wall meshes');
+      out.memory = mem1;
+
       const cam = api.camera.position;
       if (Math.abs(cam.y - 1.7) > 1e-6) out.problems.push('camera eye height ' + cam.y + ' != 1.7');
       out.camera = { x: cam.x, y: cam.y, z: cam.z };
@@ -136,13 +193,40 @@ async function main() {
       await page.screenshot({ path: overviewPath });
       await page.evaluate(() => window.__restoreView());
       console.log('overview: ' + overviewPath);
+
+      // Low oblique view from the z=0 side, just above the wall tops, looking
+      // down the row so the rods bridging the aisles (z = 6.7) stand out.
+      await page.evaluate(() => {
+        const api = window.EC.api;
+        const hidden = [];
+        api.root.hall.traverse((o) => {
+          if (['ceiling', 'beam', 'lightStrip'].includes(o.userData.kind) && o.visible) { o.visible = false; hidden.push(o); }
+        });
+        const cam = api.camera;
+        const saved = { p: cam.position.clone(), q: cam.quaternion.clone() };
+        cam.position.set(9, 5.5, 1.2);
+        cam.lookAt(22, 1.5, 8.5);
+        api.render();
+        window.__restoreView = () => {
+          hidden.forEach((o) => { o.visible = true; });
+          cam.position.copy(saved.p);
+          cam.quaternion.copy(saved.q);
+          api.render();
+        };
+      });
+      await page.screenshot({ path: standsPath });
+      await page.evaluate(() => window.__restoreView());
+      console.log('stands view: ' + standsPath);
     }
-    console.log('scene: walls=' + report.walls + ' camera=' + JSON.stringify(report.camera));
+    console.log('scene: walls=' + report.walls + ' standWalls=' + report.standWalls + ' rods=' + report.rods +
+      ' lanterns=' + report.lanterns + ' memory=' + JSON.stringify(report.memory) + ' camera=' + JSON.stringify(report.camera));
     console.log('screenshot: ' + shotPath);
   } finally {
+    // Report page/console errors even when an earlier step threw (e.g. a
+    // waitForFunction timeout), so the real cause is always visible.
+    for (const e of errors) fail(e);
     await browser.close();
   }
-  for (const e of errors) fail(e);
   if (!process.exitCode) console.log('SMOKE OK');
 }
 

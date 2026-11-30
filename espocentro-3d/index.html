@@ -20,12 +20,14 @@
   <script src="js/geometry.js"></script>
   <script src="js/state.js"></script>
   <script src="js/scene.js"></script>
+  <script src="js/stands.js"></script>
   <script>
     (function () {
       'use strict';
       var EC = window.EC;
+      EC.state = EC.createState();
       EC.api = EC.createScene(document.getElementById('view'));
-      EC.api.render();
+      EC.rebuild(); // builds stands, rods and lanterns, then renders
       EC.ready = true;
     })();
   </script>
